@@ -29,8 +29,17 @@ jobs:
         run: |
           printf '%s  %s\n' '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f' 'gradle/wrapper/gradle-wrapper.jar' | sha256sum --check
 
-      - name: Install Android SDK
-        run: sdkmanager "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0"
+      - name: Prepare Android SDK
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -f "$sdk/platforms/android-36/android.jar" ||
+                ! -x "$sdk/build-tools/35.0.0/aapt2" ||
+                ! -x "$sdk/build-tools/36.0.0/apksigner" ]]; then
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" \
+              "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0"
+          fi
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
 
       - name: Run Android lint
         run: bash ./gradlew --no-daemon :app:lintRelease
