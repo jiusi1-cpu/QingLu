@@ -1,0 +1,6 @@
+<resources>
+    <item name="glass_overlay_accessibility_hide" type="id" />
+    <dimen name="floating_dot_size">42dp</dimen>
+    <dimen name="floating_timer_height">34dp</dimen>
+    <dimen name="floating_edge_gap">6dp</dimen>
+</resources>

@@ -1,0 +1,122 @@
+name: Publish Android release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qinglu-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Verify Gradle wrapper
+        run: |
+          printf '%s  %s\n' '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f' 'gradle/wrapper/gradle-wrapper.jar' | sha256sum --check
+
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0"
+
+      - name: Run Android lint
+        run: bash ./gradlew --no-daemon :app:lintRelease
+
+      - name: Build and sign APK
+        env:
+          LITEREC_RELEASE_KEYSTORE_BASE64: ${{ secrets.LITEREC_RELEASE_KEYSTORE_BASE64 }}
+          LITEREC_RELEASE_STORE_PASSWORD: ${{ secrets.LITEREC_RELEASE_STORE_PASSWORD }}
+          LITEREC_RELEASE_KEY_ALIAS: ${{ secrets.LITEREC_RELEASE_KEY_ALIAS }}
+          LITEREC_RELEASE_KEY_PASSWORD: ${{ secrets.LITEREC_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in LITEREC_RELEASE_KEYSTORE_BASE64 LITEREC_RELEASE_STORE_PASSWORD LITEREC_RELEASE_KEY_ALIAS LITEREC_RELEASE_KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              printf '::error::Missing GitHub Actions secret %s\n' "$name"
+              exit 1
+            fi
+          done
+          umask 077
+          keystore="$(mktemp "$RUNNER_TEMP/qinglu-keystore.XXXXXX")"
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$LITEREC_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unset LITEREC_RELEASE_KEYSTORE_BASE64
+          export LITEREC_RELEASE_KEYSTORE="$keystore"
+          bash ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Verify APK and create checksum
+        env:
+          EXPECTED_SIGNER: ${{ vars.QINGLU_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/build-tools/36.0.0"
+          apk='app/build/outputs/apk/release/app-release.apk'
+          "$sdk/zipalign" -c 4 "$apk"
+          signer="$("$sdk/apksigner" verify --min-sdk-version 24 --print-certs "$apk")"
+          if [[ -n "$EXPECTED_SIGNER" ]]; then
+            actual="$(awk -F ': ' '/^Signer #1 certificate SHA-256 digest:/ { print $2 }' <<< "$signer")"
+            expected="${EXPECTED_SIGNER//:/}"
+            if [[ "${actual,,}" != "${expected,,}" ]]; then
+              echo '::error::The APK was signed with a different certificate.'
+              exit 1
+            fi
+          fi
+          permissions="$("$sdk/aapt2" dump permissions "$apk")"
+          if grep -Fq android.permission.INTERNET <<< "$permissions"; then
+            echo '::error::The release APK requests INTERNET.'
+            exit 1
+          fi
+          unzip -p "$apk" assets/LICENSE | cmp - LICENSE
+          unzip -p "$apk" assets/NOTICE | cmp - NOTICE
+          mkdir -p release
+          cp "$apk" release/QingLu.apk
+          cd release
+          sha256sum QingLu.apk > QingLu.apk.sha256
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: qinglu-release
+          path: |
+            release/QingLu.apk
+            release/QingLu.apk.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: qinglu-release
+          path: release
+
+      - name: Attach assets to GitHub Release
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum --check QingLu.apk.sha256
+          flags=(--verify-tag --generate-notes --title "QingLu $GITHUB_REF_NAME")
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" QingLu.apk QingLu.apk.sha256

@@ -1,0 +1,368 @@
+package com.literec
+
+import android.Manifest
+import android.animation.ValueAnimator
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.View
+import android.widget.Button
+import android.widget.PopupMenu
+import android.widget.Switch
+import android.widget.TextView
+
+class MainActivity : Activity() {
+    private companion object {
+        const val OVERLAY_NOTIFICATION_REQUEST = 43
+    }
+
+    private val frameRates = listOf(60, 90, 120)
+    private val bitrates = listOf(15, 25, 40)
+    private val hevcCaps by lazy { Caps.video(Caps.HEVC) }
+    private val avcCaps by lazy { Caps.video(Caps.AVC) }
+    private val microphoneIndex = if (Platform.playbackCapture) 1 else 0
+
+    private lateinit var prefs: Prefs
+    private lateinit var aurora: AuroraBackgroundView
+    private lateinit var record: GlassRecordButton
+    private lateinit var mark: Button
+    private lateinit var quality: TextView
+    private lateinit var detail: TextView
+    private lateinit var fps: GlassSegmentedControl
+    private lateinit var bitrate: GlassSegmentedControl
+    private lateinit var audio: GlassSegmentedControl
+    private lateinit var overlayToggle: Switch
+
+    private var requestedSize = 0 to 0
+    private var awaitingOverlayGrant = false
+    private var syncingToggle = false
+    private var visible = false
+    private var resumed = false
+    private var displayedTarget = ""
+    private var summaryAnimation: ValueAnimator? = null
+
+    private val main = Handler(Looper.getMainLooper())
+    private val tick = Runnable { render() }
+    private val listener = Runnable { render() }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        prefs = Prefs(this)
+        awaitingOverlayGrant = savedInstanceState?.getBoolean("overlayGrant") == true
+        Ui.edgeToEdge(window)
+        setContentView(R.layout.activity_monitor)
+        Ui.applyInsets(findViewById(R.id.monitor_scroll), 0, findViewById(R.id.monitor_root))
+        showInstalledVersion()
+
+        aurora = findViewById(R.id.aurora_background)
+        record = findViewById(R.id.monitor_record)
+        mark = findViewById(R.id.monitor_highlight)
+        quality = findViewById(R.id.monitor_quality)
+        detail = findViewById(R.id.monitor_detail)
+        fps = findViewById(R.id.monitor_fps_group)
+        bitrate = findViewById(R.id.monitor_bitrate_group)
+        audio = findViewById(R.id.monitor_audio_group)
+        overlayToggle = findViewById(R.id.monitor_overlay_toggle)
+        applyGlass()
+        bindSegments()
+
+        record.setOnClickListener {
+            GlassMotion.confirm(it)
+            recordOrStop()
+        }
+        mark.setOnClickListener {
+            if (RecState.s == RecState.S.RECORDING) {
+                GlassMotion.confirm(it)
+                send(RecorderService.ACTION_MARK)
+            }
+        }
+        overlayToggle.setOnCheckedChangeListener { view, checked ->
+            if (!syncingToggle) {
+                GlassMotion.tick(view)
+                if (checked) requestOverlay()
+                else FloatingOverlayService.disable(this)
+                synchronizeToggle()
+            }
+        }
+        val more = findViewById<View>(R.id.monitor_more)
+        more.setOnClickListener { showMenu(it) }
+        for (view in listOf(record, mark, overlayToggle, more)) GlassMotion.attach(view)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showInstalledVersion() {
+        val badge = findViewById<TextView>(R.id.monitor_version)
+        val version = try {
+            val info = if (Build.VERSION.SDK_INT >= 33) {
+                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            info.versionName
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        }
+        if (version.isNullOrBlank()) badge.visibility = View.GONE
+        else badge.text = getString(R.string.monitor_version_format, version)
+    }
+
+    private fun applyGlass() {
+        val density = resources.displayMetrics.density
+        for (id in intArrayOf(R.id.monitor_record_card, R.id.monitor_control_card)) {
+            findViewById<View>(id).foreground = GlassRimDrawable(26f * density, density)
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            val radius = 12f * density
+            findViewById<View>(R.id.glass_record_bloom).setRenderEffect(
+                RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL)
+            )
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        visible = true
+        RecState.listeners.add(listener)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        val caps = (if (prefs.hevc) hevcCaps else null) ?: avcCaps
+        requestedSize = Caps.size(Caps.screenSize(this), prefs.resolution, prefs.orientation, caps)
+        fps.setSelection(frameRates.indexOf(prefs.fps))
+        bitrate.setSelection(bitrates.indexOf(prefs.bitrateMbps))
+        audio.setSelection(if (prefs.mic) microphoneIndex else 1 - microphoneIndex)
+
+        val allowed = Settings.canDrawOverlays(this)
+        if (awaitingOverlayGrant) {
+            awaitingOverlayGrant = false
+            if (allowed) requestOverlay()
+        } else if (prefs.persistentOverlay) {
+            if (allowed) enableOverlay()
+            else FloatingOverlayService.disable(this)
+        }
+        render()
+    }
+
+    override fun onPause() {
+        resumed = false
+        aurora.setMotionActive(false)
+        super.onPause()
+    }
+
+    override fun onStop() {
+        visible = false
+        RecState.listeners.remove(listener)
+        main.removeCallbacks(tick)
+        summaryAnimation?.cancel()
+        quality.alpha = 1f
+        quality.translationY = 0f
+        quality.text = displayedTarget
+        super.onStop()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("overlayGrant", awaitingOverlayGrant)
+    }
+
+    private fun bindSegments() {
+        fps.setOptions(listOf(R.string.monitor_fps_60, R.string.monitor_fps_90, R.string.monitor_fps_120).map(::getText), true)
+        bitrate.setOptions(listOf(R.string.monitor_bitrate_15, R.string.monitor_bitrate_25, R.string.monitor_bitrate_40).map(::getText), true)
+        val audioOptions = if (Platform.playbackCapture) listOf(R.string.monitor_audio_internal, R.string.monitor_audio_dual)
+            else listOf(R.string.compat_audio_mic, R.string.compat_audio_mute)
+        audio.setOptions(audioOptions.map(::getText), false)
+        fps.onSelectionChanged = { prefs.fps = frameRates[it]; render(animateSummary = true) }
+        bitrate.onSelectionChanged = { prefs.bitrateMbps = bitrates[it]; render(animateSummary = true) }
+        audio.onSelectionChanged = { prefs.mic = it == microphoneIndex }
+    }
+
+    private fun recordOrStop() {
+        when (RecState.s) {
+            RecState.S.IDLE -> if (!RecState.consentInFlight) {
+                startActivity(ProjectionTrampolineActivity.intent(this, skipCountdown = false))
+            }
+            RecState.S.COUNTDOWN, RecState.S.RECORDING, RecState.S.PAUSED -> send(RecorderService.ACTION_STOP)
+            RecState.S.SAVING -> Unit
+        }
+    }
+
+    private fun send(action: String) {
+        startService(Intent(this, RecorderService::class.java).setAction(action))
+    }
+
+    private fun requestOverlay() {
+        if (!Settings.canDrawOverlays(this)) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.glass_overlay_setting)
+                .setMessage(R.string.glass_overlay_permission_hint)
+                .setPositiveButton(R.string.compat_system_settings) { _, _ ->
+                    awaitingOverlayGrant = Platform.openSettings(this, Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+            return
+        }
+        if (Build.VERSION.SDK_INT < 33 || prefs.notificationsConsidered || !Platform.notificationsMissing(this)) {
+            enableOverlay()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.compat_permissions)
+            .setMessage(R.string.compat_notify_hint)
+            .setPositiveButton(R.string.compat_allow) { _, _ ->
+                prefs.notificationsConsidered = true
+                try { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), OVERLAY_NOTIFICATION_REQUEST) }
+                catch (_: RuntimeException) { enableOverlay() }
+            }
+            .setNeutralButton(R.string.compat_system_settings) { _, _ ->
+                prefs.notificationsConsidered = true
+                enableOverlay()
+                Platform.openSettings(this, Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            }
+            .setNegativeButton(R.string.compat_enable_without_notification) { _, _ ->
+                prefs.notificationsConsidered = true
+                enableOverlay()
+            }
+            .show()
+    }
+
+    private fun enableOverlay() {
+        if (!FloatingOverlayService.enable(this)) {
+            Ui.toast(this, getString(R.string.glass_overlay_start_failed))
+        }
+    }
+
+    private fun synchronizeToggle() {
+        syncingToggle = true
+        overlayToggle.isChecked = prefs.persistentOverlay
+        syncingToggle = false
+    }
+
+    private fun showMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(R.string.monitor_library).setOnMenuItemClickListener {
+            startActivity(Intent(this, LibraryActivity::class.java))
+            true
+        }
+        popup.menu.add(R.string.monitor_settings).setOnMenuItemClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+            true
+        }
+        val state = RecState.s
+        if (state == RecState.S.RECORDING || state == RecState.S.PAUSED) {
+            val paused = state == RecState.S.PAUSED
+            popup.menu.add(if (paused) R.string.monitor_resume else R.string.monitor_pause).setOnMenuItemClickListener {
+                send(if (paused) RecorderService.ACTION_RESUME else RecorderService.ACTION_PAUSE)
+                true
+            }
+        }
+        if (state == RecState.S.IDLE) RecState.lastUri?.let { uri ->
+            popup.menu.add(R.string.monitor_last_video).setOnMenuItemClickListener {
+                startActivity(PlayerActivity.intent(this, uri, RecState.lastVideo, RecState.lastName))
+                true
+            }
+        }
+        popup.show()
+    }
+
+    private fun render(animateSummary: Boolean = false) {
+        val state = RecState.s
+        val idle = state == RecState.S.IDLE
+        val canConfigure = idle && !RecState.consentInFlight
+        fps.setInteractionEnabled(canConfigure)
+        bitrate.setInteractionEnabled(canConfigure)
+        audio.setInteractionEnabled(canConfigure)
+        synchronizeToggle()
+
+        record.isEnabled = !RecState.consentInFlight && state != RecState.S.SAVING
+        val action = when (state) {
+            RecState.S.IDLE -> if (RecState.consentInFlight) R.string.monitor_wait else R.string.monitor_record
+            RecState.S.COUNTDOWN -> R.string.monitor_cancel
+            RecState.S.RECORDING, RecState.S.PAUSED -> R.string.monitor_stop
+            RecState.S.SAVING -> R.string.monitor_saving
+        }
+        record.showRecordingState(!idle, state == RecState.S.RECORDING, getText(action))
+        aurora.setMotionActive(resumed && idle && !RecState.consentInFlight)
+
+        mark.isEnabled = state == RecState.S.RECORDING && RecState.videoProfile != null
+        mark.text = if (idle) getText(R.string.monitor_mark_ready)
+        else getString(R.string.monitor_mark_count, RecState.highlightCount)
+        renderQuality(state, animateSummary)
+
+        main.removeCallbacks(tick)
+        if (visible && state == RecState.S.RECORDING) main.postDelayed(tick, 1000L)
+    }
+
+    private fun renderQuality(state: RecState.S, animate: Boolean) {
+        val profile = RecState.videoProfile
+        val codec = if (profile != null) profile.candidate.mime == Caps.HEVC else prefs.hevc && hevcCaps != null
+        val rate = profile?.candidate?.fps ?: prefs.fps
+        val size = profile?.candidate?.let { it.w to it.h } ?: requestedSize
+        val bps = profile?.bps ?: (prefs.bitrateMbps * 1_000_000)
+        val speed = if (bps == 0) getString(R.string.monitor_auto) else {
+            val number = if (bps % 1_000_000 == 0) (bps / 1_000_000).toString()
+            else String.format(resources.configuration.locales[0], "%.1f", bps / 1_000_000.0)
+            getString(R.string.monitor_mbps, number)
+        }
+        showSummary(getString(R.string.monitor_quality, if (codec) "HEVC" else "H.264", rate, speed), animate)
+        val resolution = getString(R.string.monitor_resolution, size.first, size.second)
+        val status = when (state) {
+            RecState.S.COUNTDOWN -> if (RecState.countdown > 0)
+                getString(R.string.monitor_countdown, RecState.countdown) else getString(R.string.monitor_wait)
+            RecState.S.PAUSED -> getString(R.string.monitor_paused)
+            RecState.S.RECORDING, RecState.S.SAVING -> Highlights.clock(RecState.elapsed())
+            RecState.S.IDLE -> null
+        }
+        val line = if (status == null) resolution else getString(R.string.monitor_detail_pair, resolution, status)
+        if (detail.text != line) detail.text = line
+    }
+
+    private fun showSummary(next: String, animate: Boolean) {
+        if (next == displayedTarget) return
+        displayedTarget = next
+        summaryAnimation?.cancel()
+        if (!animate || !resumed || quality.text.isEmpty() || !GlassMotion.animationsEnabled()) {
+            quality.text = next
+            quality.alpha = 1f
+            quality.translationY = 0f
+            return
+        }
+
+        val travel = Ui.dp(this, 5).toFloat()
+        val startingAlpha = quality.alpha
+        val startingY = quality.translationY
+        val phase = .37f
+        summaryAnimation = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 210L
+            addUpdateListener {
+                val t = it.animatedValue as Float
+                if (t < phase) {
+                    val p = t / phase
+                    quality.translationY = startingY + (-travel - startingY) * p
+                    quality.alpha = startingAlpha * (1f - p)
+                } else {
+                    if (quality.text != next) quality.text = next
+                    val p = GlassMotion.settle.getInterpolation((t - phase) / (1f - phase))
+                    quality.translationY = travel * (1f - p)
+                    quality.alpha = p
+                }
+            }
+            start()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == OVERLAY_NOTIFICATION_REQUEST && Settings.canDrawOverlays(this)) enableOverlay()
+    }
+}

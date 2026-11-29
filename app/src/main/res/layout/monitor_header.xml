@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="48dp">
+
+    <TextView
+        android:id="@+id/monitor_version"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="start|center_vertical"
+        android:layout_marginStart="2dp"
+        android:alpha="0.48"
+        android:fontFamily="monospace"
+        android:includeFontPadding="false"
+        android:letterSpacing="0.08"
+        android:textColor="@color/monitor_text"
+        android:textSize="11sp" />
+
+    <ImageButton
+        android:id="@+id/monitor_more"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_gravity="end|center_vertical"
+        android:background="@drawable/bg_glass_touch"
+        android:contentDescription="@string/monitor_more"
+        android:src="@drawable/ic_monitor_more" />
+</FrameLayout>

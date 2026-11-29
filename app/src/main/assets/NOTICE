@@ -1,0 +1,14 @@
+QingLu (轻录)
+
+QingLu is based on LiteRec by geethut-stack.
+Upstream project: https://github.com/geethut-stack/LiteRec
+Upstream license: MIT
+Upstream copyright: Copyright (c) 2026 geethut-stack
+
+QingLu contributors extended the recording controls, floating timer,
+hardware fallback, local storage, Android compatibility and translations.
+The original copyright and permission notice are retained in LICENSE.
+
+Build tooling
+The checked-in Gradle Wrapper is part of Gradle and is distributed under the
+Apache License 2.0. The wrapper JAR includes its license text.

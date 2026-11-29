@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.literec.OverlayTouchView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:background="@android:color/transparent"
+    android:clipChildren="true"
+    android:importantForAccessibility="no">
+
+    <com.literec.FloatingRecorderFace
+        android:id="@+id/floating_dot_button"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:clickable="true"
+        android:focusable="true"
+        android:contentDescription="@string/glass_overlay_start">
+
+        <FrameLayout
+            android:id="@+id/floating_idle_face"
+            android:layout_width="@dimen/floating_dot_size"
+            android:layout_height="@dimen/floating_dot_size"
+            android:importantForAccessibility="noHideDescendants">
+
+            <View
+                android:layout_width="23dp"
+                android:layout_height="23dp"
+                android:layout_gravity="center"
+                android:background="@drawable/floating_dot_idle" />
+        </FrameLayout>
+
+        <LinearLayout
+            android:id="@+id/floating_timer_face"
+            android:layout_width="wrap_content"
+            android:layout_height="@dimen/floating_timer_height"
+            android:alpha="0"
+            android:gravity="center"
+            android:layoutDirection="ltr"
+            android:minWidth="76dp"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:importantForAccessibility="noHideDescendants">
+
+            <FrameLayout
+                android:layout_width="9dp"
+                android:layout_height="9dp">
+
+                <View
+                    android:id="@+id/floating_recording_indicator"
+                    android:layout_width="8dp"
+                    android:layout_height="8dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/floating_dot_recording" />
+
+                <View
+                    android:id="@+id/floating_stop_indicator"
+                    android:layout_width="9dp"
+                    android:layout_height="9dp"
+                    android:layout_gravity="center"
+                    android:alpha="0"
+                    android:background="@drawable/floating_stop_indicator" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/floating_clock"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:fontFamily="monospace"
+                android:fontFeatureSettings="'tnum' 1"
+                android:gravity="center_vertical"
+                android:includeFontPadding="false"
+                android:singleLine="true"
+                android:text="@string/floating_clock_zero"
+                android:textColor="#F5F7FA"
+                android:textDirection="ltr"
+                android:textSize="12sp" />
+        </LinearLayout>
+    </com.literec.FloatingRecorderFace>
+</com.literec.OverlayTouchView>

@@ -1,0 +1,8 @@
+<resources>
+    <dimen name="monitor_page_inset">16dp</dimen>
+    <dimen name="monitor_panel_inset">16dp</dimen>
+    <dimen name="monitor_panel_height">324dp</dimen>
+    <dimen name="monitor_gutter">12dp</dimen>
+    <dimen name="monitor_record_size">118dp</dimen>
+    <dimen name="monitor_profile_text">16sp</dimen>
+</resources>

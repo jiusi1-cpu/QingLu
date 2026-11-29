@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/monitor_record_card"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_glass_panel"
+    android:gravity="center"
+    android:minHeight="@dimen/monitor_panel_height"
+    android:orientation="vertical"
+    android:padding="@dimen/monitor_panel_inset">
+
+    <TextView
+        android:id="@+id/monitor_quality"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fontFamily="monospace"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:textColor="@color/monitor_text"
+        android:textSize="@dimen/monitor_profile_text" />
+
+    <TextView
+        android:id="@+id/monitor_detail"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="9dp"
+        android:fontFamily="monospace"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:textColor="@color/monitor_muted"
+        android:textSize="13sp" />
+
+    <FrameLayout
+        android:layout_width="@dimen/monitor_record_size"
+        android:layout_height="@dimen/monitor_record_size"
+        android:layout_marginTop="24dp">
+
+        <View
+            android:id="@+id/glass_record_bloom"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_margin="16dp"
+            android:background="@drawable/bg_glass_record_bloom"
+            android:importantForAccessibility="no" />
+
+        <com.literec.GlassRecordButton
+            android:id="@+id/monitor_record"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+    </FrameLayout>
+
+    <Button
+        android:id="@+id/monitor_highlight"
+        android:layout_width="wrap_content"
+        android:layout_height="48dp"
+        android:layout_marginTop="11dp"
+        android:background="@drawable/bg_glass_touch"
+        android:fontFamily="monospace"
+        android:includeFontPadding="false"
+        android:paddingHorizontal="16dp"
+        android:stateListAnimator="@null"
+        android:text="@string/monitor_mark_ready"
+        android:textAllCaps="false"
+        android:textColor="@color/monitor_muted"
+        android:textSize="13sp" />
+</LinearLayout>

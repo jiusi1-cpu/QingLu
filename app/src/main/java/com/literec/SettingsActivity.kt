@@ -1,0 +1,288 @@
+package com.literec
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
+import java.text.NumberFormat
+import kotlin.math.min
+
+class SettingsActivity : Activity() {
+    companion object {
+        const val RC_TREE = 51
+    }
+
+    private lateinit var p: Prefs
+    private lateinit var box: LinearLayout
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Ui.init(this)
+        p = Prefs(this)
+        box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        Ui.applyInsets(box, Ui.dp(this, 16))
+        val sv = ScrollView(this)
+        sv.addView(box, ViewGroup.LayoutParams(-1, -2))
+        setContentView(sv)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        render()
+    }
+
+    // ------------------------------------------------------------------ builders
+
+    private fun header(t: String) {
+        box.addView(Ui.text(this, t, 15f, bold = true).apply { setTextColor(Ui.ACCENT) },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.sz(this@SettingsActivity, 22) })
+    }
+
+    private fun ripple(v: LinearLayout) {
+        val ta = obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
+        v.background = ta.getDrawable(0)
+        ta.recycle()
+    }
+
+    private fun row(title: String, value: String, click: () -> Unit) {
+        val r = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, Ui.sz(this@SettingsActivity, 14), 0, Ui.sz(this@SettingsActivity, 14))
+            addView(Ui.text(this@SettingsActivity, title, 18f))
+            addView(Ui.text(this@SettingsActivity, value, 15f, secondary = true))
+            setOnClickListener { click() }
+        }
+        ripple(r)
+        box.addView(r, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun switchRow(title: String, sub: String, on: Boolean, set: (Boolean) -> Unit) {
+        val sw = Switch(this).apply {
+            isChecked = on
+            scaleX = Ui.scale; scaleY = Ui.scale
+            setOnCheckedChangeListener { _, v -> set(v) }
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(Ui.text(this@SettingsActivity, title, 18f))
+            addView(Ui.text(this@SettingsActivity, sub, 15f, secondary = true))
+        }
+        val r = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, Ui.sz(this@SettingsActivity, 14), 0, Ui.sz(this@SettingsActivity, 14))
+            addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(sw, LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.sz(this@SettingsActivity, 12); marginEnd = Ui.sz(this@SettingsActivity, 8) })
+            setOnClickListener { sw.toggle() }
+        }
+        ripple(r)
+        box.addView(r, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun choose(title: String, labels: List<String>, cur: Int, pick: (Int) -> Unit) {
+        AlertDialog.Builder(this).setTitle(title)
+            .setSingleChoiceItems(labels.toTypedArray(), cur) { d, i -> pick(i); d.dismiss(); render() }
+            .setNegativeButton(getString(R.string.monitor_cancel), null).show()
+    }
+
+    private fun <T> pickRow(title: String, opts: List<Pair<T, String>>, cur: T, set: (T) -> Unit) {
+        val idx = opts.indexOfFirst { it.first == cur }
+        row(title, if (idx >= 0) opts[idx].second else opts.firstOrNull()?.second ?: "-") {
+            choose(title, opts.map { it.second }, idx) { set(opts[it].first) }
+        }
+    }
+
+    // ------------------------------------------------------------------ content
+
+    private fun codecMime() = if (p.hevc && Caps.video(Caps.HEVC) != null) Caps.HEVC else Caps.AVC
+
+    private fun resOptions(): List<Pair<Int, String>> {
+        val n = Caps.screenSize(this)
+        val ns = min(n.x, n.y)
+        val v = Caps.video(codecMime())
+        val (nw, nh) = Caps.size(n, 0, p.orientation, v)
+        val out = ArrayList<Pair<Int, String>>()
+        out.add(0 to getString(R.string.settings_native_resolution, nw, nh))
+        listOf(2160 to "4K", 1440 to "1440p", 1080 to "1080p", 720 to "720p", 480 to "480p").forEach { (s, l) ->
+            if (s < ns) {
+                val (w, h) = Caps.size(n, s, p.orientation, v)
+                if (v == null || v.isSizeSupported(w, h)) out.add(s to getString(R.string.settings_resolution_size, l, w, h))
+            }
+        }
+        return out
+    }
+
+    private fun fpsOptions(): List<Pair<Int, String>> {
+        val n = Caps.screenSize(this)
+        val v = Caps.video(codecMime())
+        val (w, h) = Caps.size(n, p.resolution, p.orientation, v)
+        val ok = listOf(30, 60, 90, 120).filter { f ->
+            v == null || try { v.areSizeAndRateSupported(w, h, f.toDouble()) } catch (e: Exception) { false }
+        }
+        return (if (ok.isEmpty()) listOf(30) else ok).map { it to getString(R.string.settings_fps_value, it) }
+    }
+
+    private fun bitrateLabel(): String {
+        if (p.bitrateMbps > 0) return bitrateEstimate(p.bitrateMbps)
+        val c = Caps.candidates(this, p).firstOrNull() ?: return getString(R.string.monitor_auto)
+        val mbps = c.bitrate / 1_000_000.0
+        return getString(R.string.settings_auto_bitrate_size, mbps, mbps * 60 / 8)
+    }
+
+    private fun bitrateEstimate(mbps: Int) = getString(R.string.settings_bitrate_size, mbps, mbps * 60 / 8)
+
+    private fun delayLabel(seconds: Int) = if (seconds <= 0) getString(R.string.settings_delay_off)
+        else getString(R.string.settings_delay_seconds, seconds)
+
+    private fun render() {
+        box.removeAllViews()
+        box.addView(Ui.text(this, getString(R.string.settings_title), 30f, bold = true))
+
+        header(getString(R.string.settings_interface))
+        pickRow(getString(R.string.settings_ui_size), listOf(100 to getString(R.string.settings_size_normal), 125 to getString(R.string.settings_size_large), 150 to getString(R.string.settings_size_extra_large), 175 to getString(R.string.settings_size_huge)), p.uiScale) {
+            p.uiScale = it
+            Ui.scale = it / 100f
+        }
+
+        header(getString(R.string.settings_video))
+        pickRow(getString(R.string.settings_resolution), resOptions(), p.resolution) { p.resolution = it }
+        pickRow(getString(R.string.monitor_fps), fpsOptions(), p.fps) { p.fps = it }
+        val brs = listOf(0, 2, 4, 8, 12, 15, 16, 24, 25, 32, 40, 48, 64)
+        row(getString(R.string.monitor_bitrate), bitrateLabel()) {
+            choose(getString(R.string.monitor_bitrate), brs.map { if (it == 0) getString(R.string.monitor_auto) else bitrateEstimate(it) }, brs.indexOf(p.bitrateMbps)) { p.bitrateMbps = brs[it] }
+        }
+        val codecs = ArrayList<Pair<Boolean, String>>()
+        codecs.add(false to getString(R.string.settings_codec_avc))
+        if (Caps.video(Caps.HEVC) != null) codecs.add(true to getString(R.string.settings_codec_hevc))
+        pickRow(getString(R.string.settings_codec), codecs, p.hevc) { p.hevc = it }
+        pickRow(getString(R.string.settings_orientation), listOf(0 to getString(R.string.settings_orientation_auto), 1 to getString(R.string.settings_portrait), 2 to getString(R.string.settings_landscape)), p.orientation) { p.orientation = it }
+
+        header(getString(R.string.monitor_audio))
+        val numberFormat = NumberFormat.getNumberInstance(resources.configuration.locales[0])
+        val sampleRates = listOf(44100, 48000).map {
+            it to getString(R.string.settings_sample_khz, numberFormat.format(it / 1000.0))
+        }
+        val audioBitrates = listOf(96, 128, 192, 256).map { it to getString(R.string.settings_audio_kbps, it) }
+        pickRow(getString(R.string.settings_sample_rate), sampleRates, p.sampleRate) { p.sampleRate = it }
+        pickRow(getString(R.string.settings_audio_bitrate), audioBitrates, p.audioKbps) { p.audioKbps = it }
+        val gains = listOf(25, 50, 75, 100, 125, 150, 200).map { it to getString(R.string.settings_volume_percent, it) }
+        if (Platform.playbackCapture) pickRow(getString(R.string.settings_system_volume), gains, p.sysGain) { p.sysGain = it }
+        pickRow(getString(R.string.settings_mic_volume), gains, p.micGain) { p.micGain = it }
+
+        header(getString(R.string.settings_start_stop))
+        row(getString(R.string.settings_delay), delayLabel(p.countdown) + "\n" + getString(R.string.settings_delay_hint)) { pickDelay() }
+
+        header(getString(R.string.settings_capture_permission))
+        if (Build.VERSION.SDK_INT >= 34) {
+            switchRow(getString(R.string.settings_full_screen), getString(R.string.settings_full_screen_hint), p.fullOnly) { p.fullOnly = it }
+        }
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val batteryStatus = if (power.isIgnoringBatteryOptimizations(packageName)) R.string.compat_battery_ignored
+            else R.string.compat_battery_manage
+        row(getString(R.string.compat_battery_title), getString(batteryStatus)) {
+            Platform.openSettings(this, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        }
+
+        header(getString(R.string.settings_files))
+        row(getString(R.string.settings_file_name), getString(R.string.settings_file_pattern, p.pattern)) { editPattern() }
+        val loc = if (p.tree.isEmpty()) getString(R.string.settings_default_paths, Folders.VIDEO_REL, Folders.AUDIO_REL)
+        else Folders.pretty(this, Uri.parse(p.tree))
+        row(getString(R.string.settings_location), loc) {
+            AlertDialog.Builder(this).setTitle(getString(R.string.settings_location))
+                .setItems(arrayOf(getString(R.string.settings_choose_folder), getString(R.string.settings_use_default))) { _, i ->
+                    if (i == 0) {
+                        startActivityForResult(
+                            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                            ), RC_TREE
+                        )
+                    } else {
+                        releaseOldTree(null)
+                        p.tree = ""
+                        render()
+                    }
+                }.show()
+        }
+
+        header(getString(R.string.settings_device))
+        val capabilities = Caps.describe(this) + "\n\n" + getString(R.string.settings_resolution_hint)
+        box.addView(Ui.text(this, capabilities, 14f, secondary = true))
+    }
+
+    private fun pickDelay() {
+        val vals = listOf(0, 1, 2, 3, 5, 10, 15, 30)
+        val labels = vals.map { delayLabel(it) } + getString(R.string.settings_delay_custom)
+        val cur = vals.indexOf(p.countdown).let { if (it < 0) vals.size else it }
+        AlertDialog.Builder(this).setTitle(getString(R.string.settings_delay))
+            .setSingleChoiceItems(labels.toTypedArray(), cur) { d, i ->
+                d.dismiss()
+                if (i < vals.size) { p.countdown = vals[i]; render() } else customDelay()
+            }
+            .setNegativeButton(getString(R.string.monitor_cancel), null).show()
+    }
+
+    private fun customDelay() {
+        val et = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(getString(R.string.settings_integer, p.countdown))
+            setSelection(text.length)
+        }
+        AlertDialog.Builder(this).setTitle(getString(R.string.settings_delay_title))
+            .setMessage(getString(R.string.settings_delay_range))
+            .setView(et)
+            .setPositiveButton(getString(R.string.action_save)) { _, _ ->
+                val n = et.text.toString().toIntOrNull()
+                if (n == null || n < 0 || n > 300) Ui.toast(this, getString(R.string.settings_delay_range))
+                else p.countdown = n
+                render()
+            }
+            .setNegativeButton(getString(R.string.monitor_cancel), null).show()
+    }
+
+    private fun editPattern() {
+        val et = EditText(this).apply { setText(p.pattern); setSingleLine() }
+        AlertDialog.Builder(this).setTitle(getString(R.string.settings_file_name))
+            .setMessage(getString(R.string.settings_file_pattern_hint))
+            .setView(et)
+            .setPositiveButton(getString(R.string.action_save)) { _, _ -> p.pattern = et.text.toString().ifBlank { "REC_{date}_{time}" }; render() }
+            .setNegativeButton(getString(R.string.monitor_cancel), null).show()
+    }
+
+    private fun releaseOldTree(keep: Uri?) {
+        if (p.tree.isEmpty()) return
+        val old = Uri.parse(p.tree)
+        if (old == keep) return
+        try {
+            contentResolver.releasePersistableUriPermission(old, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        } catch (_: Exception) { }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != RC_TREE || resultCode != RESULT_OK) return
+        val u = data?.data ?: return
+        try {
+            contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        } catch (e: Exception) {
+            Ui.toast(this, getString(R.string.settings_folder_unavailable))
+            return
+        }
+        releaseOldTree(u)
+        p.tree = u.toString()
+        render()
+    }
+}

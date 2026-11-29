@@ -1,0 +1,208 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">QingLu</string>
+    <string name="monitor_record">Record</string>
+    <string name="monitor_stop">Stop</string>
+    <string name="monitor_cancel">Cancel</string>
+    <string name="monitor_saving">Saving…</string>
+    <string name="monitor_wait">Preparing…</string>
+    <string name="monitor_paused">Paused</string>
+    <string name="monitor_pause">Pause recording</string>
+    <string name="monitor_resume">Resume recording</string>
+    <string name="monitor_library">Recordings</string>
+    <string name="monitor_settings">More settings</string>
+    <string name="monitor_more">More actions</string>
+    <string name="monitor_last_video">Play last recording</string>
+    <string name="monitor_fps">Frame rate</string>
+    <string name="monitor_bitrate">Bitrate</string>
+    <string name="monitor_audio">Audio</string>
+    <string name="monitor_audio_internal">Device</string>
+    <string name="monitor_audio_dual">Device + mic</string>
+    <string name="monitor_auto">Auto</string>
+    <string name="monitor_countdown">Starts in %1$d s</string>
+    <string name="monitor_mark">Mark highlight</string>
+    <string name="monitor_mark_ready">★  Highlights</string>
+    <string name="monitor_mark_count">★  Highlights %1$d</string>
+    <string name="monitor_mark_line">%1$s - Highlight %2$d</string>
+    <string name="tile_label">Record</string>
+    <string name="tile_stop">Stop recording</string>
+    <string name="glass_overlay_setting">Floating controls</string>
+    <string name="glass_overlay_start">Start recording</string>
+    <string name="glass_overlay_hide">Hide floating controls</string>
+    <string name="glass_overlay_notification">QingLu floating controls</string>
+    <string name="glass_overlay_ready_notification">Tap the floating control to record.</string>
+    <string name="glass_overlay_running_notification">Tap once, then tap again within 3 s to stop.</string>
+    <string name="glass_overlay_permission_hint">Allow QingLu to display over other apps.</string>
+    <string name="glass_overlay_start_failed">Could not open the floating controls. Check overlay permission.</string>
+    <string name="glass_projection_launch_failed">Could not open the screen capture prompt. Try again from QingLu.</string>
+    <string name="glass_projection_denied">Screen capture was canceled.</string>
+    <string name="glass_audio_permission">Recording device audio or the mic requires audio permission.</string>
+    <string name="floating_recording_description">Recording %1$s. Tap to show Stop.</string>
+    <string name="floating_paused_description">Paused at %1$s. Tap to show Stop.</string>
+    <string name="dot_tap_again">Tap again to stop recording.</string>
+    <string name="dot_saved_feedback">Saved · %1$s</string>
+    <string name="dot_saved_size">Saved · %1$s · %2$s</string>
+    <string name="dot_saved_marks_failed">%1$s · Could not save highlights</string>
+    <string name="dot_recording_failed">Could not save the recording.</string>
+    <string name="compat_permissions">Recording permissions</string>
+    <string name="compat_allow">Allow</string>
+    <string name="compat_system_settings">System settings</string>
+    <string name="compat_settings_unavailable">Could not open system settings.</string>
+    <string name="compat_audio_hint">This mode needs audio permission. You can go back to change the audio mode.</string>
+    <string name="compat_notify_hint">Notifications show recording status and let you stop it. You can allow them later.</string>
+    <string name="compat_storage_required">This Android version needs storage permission to save recordings to the gallery.</string>
+    <string name="compat_continue">Continue recording</string>
+    <string name="compat_enable_without_notification">Continue</string>
+    <string name="compat_audio_mic">Mic</string>
+    <string name="compat_audio_mute">Mute</string>
+    <string name="compat_video_adapted">Quality adjusted · %1$s</string>
+    <string name="compat_battery_title">Background activity</string>
+    <string name="compat_battery_ignored">Battery optimization is off for this app.</string>
+    <string name="compat_battery_manage">Open battery optimization settings</string>
+    <string name="gate_audio_omitted">Audio is unavailable. Recording video only.</string>
+    <string name="gate_saved_partial">Recording interrupted · %1$s</string>
+    <string name="gate_saved_default">Used default folder · %1$s</string>
+    <string name="rec_status_recording">Recording</string>
+    <string name="rec_source_screen">Screen</string>
+    <string name="rec_source_device">Device audio</string>
+    <string name="rec_source_mic">Mic</string>
+    <string name="rec_start_failed">Could not start recording.</string>
+    <string name="rec_projection_failed">Screen capture could not start. Try granting permission again.</string>
+    <string name="rec_folder_fallback">Selected folder is unavailable. Using the default folder.</string>
+    <string name="rec_sources_missing">Select at least one source.</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_interface">Interface</string>
+    <string name="settings_ui_size">Text and button size</string>
+    <string name="settings_size_normal">Normal</string>
+    <string name="settings_size_large">Large</string>
+    <string name="settings_size_extra_large">Extra large</string>
+    <string name="settings_size_huge">Largest</string>
+    <string name="settings_video">Video</string>
+    <string name="settings_resolution">Resolution</string>
+    <string name="settings_native_resolution">Native (%1$d × %2$d)</string>
+    <string name="settings_bitrate_size">%1$d Mbps (≈ %2$d MB/min)</string>
+    <string name="settings_auto_bitrate_size">Auto (≈ %1$.0f Mbps, %2$.0f MB/min)</string>
+    <string name="settings_codec">Video codec</string>
+    <string name="settings_codec_avc">H.264 (widely compatible)</string>
+    <string name="settings_codec_hevc">H.265 (smaller files)</string>
+    <string name="settings_orientation">Orientation</string>
+    <string name="settings_orientation_auto">Auto (screen orientation at start)</string>
+    <string name="settings_portrait">Portrait</string>
+    <string name="settings_landscape">Landscape</string>
+    <string name="settings_sample_rate">Sample rate</string>
+    <string name="settings_audio_bitrate">Audio bitrate</string>
+    <string name="settings_system_volume">Device audio volume</string>
+    <string name="settings_mic_volume">Mic volume</string>
+    <string name="settings_start_stop">Start and stop</string>
+    <string name="settings_delay">Start delay</string>
+    <string name="settings_delay_off">Off (start immediately)</string>
+    <string name="settings_delay_seconds">%1$d s</string>
+    <string name="settings_delay_hint">Time between tapping Record and the start of recording.</string>
+    <string name="settings_delay_custom">Custom…</string>
+    <string name="settings_delay_title">Start delay in seconds</string>
+    <string name="settings_delay_range">Enter a number from 0 to 300.</string>
+    <string name="settings_capture_permission">Screen capture</string>
+    <string name="settings_full_screen">Full screen only</string>
+    <string name="settings_full_screen_hint">Request full-screen capture on compatible devices.</string>
+    <string name="settings_files">Files</string>
+    <string name="settings_file_name">File name</string>
+    <string name="settings_file_pattern">%1$s\nPlaceholders {date} {time} {type}</string>
+    <string name="settings_file_pattern_hint">Use {date}, {time} and {type}. The extension is added automatically.</string>
+    <string name="settings_location">Save location</string>
+    <string name="settings_default_paths">Default folders\n%1$s (video)\n%2$s (audio)</string>
+    <string name="settings_choose_folder">Choose a folder…</string>
+    <string name="settings_use_default">Use default folders</string>
+    <string name="settings_folder_unavailable">That folder is unavailable. Choose another.</string>
+    <string name="settings_device">This device</string>
+    <string name="settings_resolution_hint">Resolutions above the screen’s native size are hidden. 4K is available when the screen and encoder both support it.</string>
+    <string name="settings_encoder_missing">%1$s unavailable</string>
+    <string name="settings_encoder_limits">%1$s · max. %2$d × %3$d</string>
+    <string name="action_back">Back</string>
+    <string name="action_all">All</string>
+    <string name="action_share">Share</string>
+    <string name="action_trim">Trim</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_play">Play</string>
+    <string name="action_save">Save</string>
+    <string name="library_empty">No recordings yet</string>
+    <string name="library_sort_date">By date</string>
+    <string name="library_sort_size">By size</string>
+    <string name="library_sort_length">By duration</string>
+    <string name="library_invalid_recording">Choose an audio or video file.</string>
+    <string name="library_untitled">Recording</string>
+    <string name="library_selected">Selected (%1$d)</string>
+    <string name="library_delete_one">Delete recording?</string>
+    <string name="library_delete_selected">Delete selected recordings (%1$d)?</string>
+    <string name="library_delete_confirm">This cannot be undone.</string>
+    <string name="library_delete_partial">Some files could not be deleted (%1$d).</string>
+    <string name="library_delete_failed">Could not delete the file.</string>
+    <string name="library_play_failed">Could not play the file.</string>
+    <string name="folders_internal">Internal storage</string>
+    <string name="folders_external">SD card (%1$s)</string>
+    <string name="folders_picker">Choose a file in the system picker to play it.</string>
+    <string name="folders_path">Folder path</string>
+    <string name="folders_path_copied">Could not open the folder. Copied %1$s.</string>
+    <string name="folders_open_failed">Could not open the folder.</string>
+    <string name="editor_title">Trim and split</string>
+    <string name="editor_zoom_out">Zoom −</string>
+    <string name="editor_zoom_in">Zoom +</string>
+    <string name="editor_split">Split</string>
+    <string name="editor_remove_piece">Remove part</string>
+    <string name="editor_restore_piece">Restore part</string>
+    <string name="editor_undo">Undo</string>
+    <string name="editor_remove_before">Cut before</string>
+    <string name="editor_remove_after">Cut after</string>
+    <string name="editor_reset">Reset</string>
+    <string name="editor_read_failed">Could not read the file.</string>
+    <string name="editor_preview_failed">Preview unavailable for this file.</string>
+    <string name="editor_nothing_left">Keep at least one part.</string>
+    <string name="editor_split_distance">Move the playhead at least 0.1 s from a split or edge.</string>
+    <string name="editor_playhead_inside">Move the playhead into the clip first.</string>
+    <string name="editor_nothing_to_undo">Nothing to undo.</string>
+    <string name="editor_duration">%1$s / %2$s · Output %3$s</string>
+    <string name="editor_selected_kept">Keeping %1$s–%2$s.</string>
+    <string name="editor_selected_removed">Removing %1$s–%2$s.</string>
+    <string name="editor_keyframes">Analyzing keyframes…</string>
+    <string name="editor_keyframe_shift">Start moves %1$.1f s to the next keyframe.</string>
+    <string name="editor_timeline_hint">Tap to move the playhead. Drag to scroll.</string>
+    <string name="editor_no_edits">Split or remove a part before saving.</string>
+    <string name="editor_wait_analysis">Video analysis is still running. Try again in a moment.</string>
+    <string name="editor_export_info">Save %1$s as a new file (%2$s) without re-encoding.</string>
+    <string name="editor_delete_original">Delete the original after saving</string>
+    <string name="editor_save_clip">Save clip</string>
+    <string name="editor_saving_clip">Saving clip</string>
+    <string name="editor_save_progress">Saving… %1$d%%</string>
+    <string name="editor_original_kept">Clip saved. Could not delete the original.</string>
+    <string name="editor_saved">Saved %1$s</string>
+    <string name="editor_save_failed">Could not save the clip.</string>
+    <string name="editor_discard_prompt">Discard changes?</string>
+    <string name="editor_discard">Discard</string>
+    <string name="editor_keep_editing">Keep editing</string>
+
+    <!-- Format-only labels and units shared by all languages. -->
+    <string name="monitor_version_format" translatable="false">v%1$s</string>
+    <string name="monitor_fps_60" translatable="false">60 FPS</string>
+    <string name="monitor_fps_90" translatable="false">90 FPS</string>
+    <string name="monitor_fps_120" translatable="false">120 FPS</string>
+    <string name="monitor_bitrate_15" translatable="false">15M</string>
+    <string name="monitor_bitrate_25" translatable="false">25M</string>
+    <string name="monitor_bitrate_40" translatable="false">40M</string>
+    <string name="monitor_mbps" translatable="false">%1$s Mbps</string>
+    <string name="monitor_quality" translatable="false">%1$s · %2$d FPS · %3$s</string>
+    <string name="monitor_resolution" translatable="false">%1$d × %2$d</string>
+    <string name="monitor_detail_pair" translatable="false">%1$s  ·  %2$s</string>
+    <string name="floating_clock_zero" translatable="false">00:00</string>
+    <string name="settings_resolution_size" translatable="false">%1$s (%2$d × %3$d)</string>
+    <string name="settings_fps_value" translatable="false">%1$d FPS</string>
+    <string name="settings_sample_khz" translatable="false">%1$s kHz</string>
+    <string name="settings_audio_kbps" translatable="false">%1$d kbps</string>
+    <string name="settings_volume_percent" translatable="false">%1$d%%</string>
+    <string name="settings_integer" translatable="false">%1$d</string>
+    <string name="library_file_details" translatable="false">%1$s · %2$s · %3$s</string>
+    <string name="editor_seek_back_second" translatable="false">−1 s</string>
+    <string name="editor_seek_back_tenth" translatable="false">−0.1</string>
+    <string name="editor_seek_forward_tenth" translatable="false">+0.1</string>
+    <string name="editor_seek_forward_second" translatable="false">+1 s</string>
+</resources>

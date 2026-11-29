@@ -1,0 +1,5 @@
+<resources>
+    <color name="monitor_bg">#0A0E1A</color>
+    <color name="monitor_text">#F5F7FF</color>
+    <color name="monitor_muted">#B6C1DE</color>
+</resources>

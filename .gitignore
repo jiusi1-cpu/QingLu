@@ -1,0 +1,40 @@
+# Android Studio, Gradle and local SDK
+.gradle/
+.kotlin/
+.idea/
+*.iml
+local.properties
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# APKs, bundles and release output
+*.apk
+*.aab
+*.apks
+*.idsig
+release/
+outputs/
+
+# Signing credentials and exported secret material
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pkcs12
+*.dpapi
+*.pem
+*.key
+signing.properties
+keystore.properties
+keystore.b64
+*keystore*.b64
+.env
+.env.*
+secrets/
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+*.log

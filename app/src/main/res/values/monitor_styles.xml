@@ -1,0 +1,24 @@
+<resources>
+    <style name="MonitorTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/monitor_bg</item>
+        <item name="android:statusBarColor">@color/monitor_bg</item>
+        <item name="android:navigationBarColor">@color/monitor_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorAccent">#ADB8FF</item>
+    </style>
+    <style name="ProjectionTrampolineTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+    <style name="MonitorLabel">
+        <item name="android:textColor">@color/monitor_muted</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+</resources>

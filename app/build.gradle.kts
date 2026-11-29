@@ -1,0 +1,65 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+val releaseStore = providers.environmentVariable("LITEREC_RELEASE_KEYSTORE").orNull
+val releaseStorePassword = providers.environmentVariable("LITEREC_RELEASE_STORE_PASSWORD").orNull
+val releaseAlias = providers.environmentVariable("LITEREC_RELEASE_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("LITEREC_RELEASE_KEY_PASSWORD").orNull
+val releaseSigningReady = listOf(releaseStore, releaseStorePassword, releaseAlias, releaseKeyPassword)
+    .all { !it.isNullOrBlank() }
+
+android {
+    namespace = "com.literec"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.silkrec.app"
+        minSdk = 24
+        targetSdk = 36
+        versionCode = 3
+        versionName = "1.0"
+    }
+
+    signingConfigs {
+        if (releaseSigningReady) create("publicRelease") {
+            storeFile = file(checkNotNull(releaseStore))
+            storePassword = releaseStorePassword
+            keyAlias = releaseAlias
+            keyPassword = releaseKeyPassword
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("publicRelease")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+        freeCompilerArgs += listOf("-Xno-param-assertions", "-Xno-call-assertions", "-Xno-receiver-assertions")
+    }
+
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+    packaging {
+        resources.excludes += setOf("/META-INF/*.version", "/DebugProbesKt.bin", "/META-INF/*.kotlin_module")
+    }
+}
+
+tasks.matching { it.name == "packageRelease" || it.name == "packageReleaseBundle" }.configureEach {
+    doFirst { check(releaseSigningReady) { "Configure the four LITEREC_RELEASE_* variables for a public build." } }
+}
+
+// Intentionally no dependencies: platform widgets only (no AndroidX, no Material, no Compose).

@@ -1,0 +1,513 @@
+package com.literec
+
+import android.Manifest
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.LocaleList
+import android.os.StatFs
+import android.os.SystemClock
+import android.util.Log
+import android.widget.Toast
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class RecorderService : Service() {
+
+    companion object {
+        const val ACTION_START = "com.literec.START"
+        const val ACTION_STOP = "com.literec.STOP"
+        const val ACTION_PAUSE = "com.literec.PAUSE"
+        const val ACTION_RESUME = "com.literec.RESUME"
+        const val ACTION_MARK = "com.literec.MARK"
+        const val X_SCREEN = "screen"
+        const val X_SYS = "sys"
+        const val X_MIC = "mic"
+        const val X_CODE = "code"
+        const val X_CONSENT_OWNER = "consent_owner"
+        const val X_DATA = "data"
+        const val X_CONSENT_AT = "consent_at"
+        const val X_SKIP_COUNTDOWN = "skip_countdown"
+        private const val CH_REC = "rec"
+        private const val ID_REC = 1
+        private const val POST_CONSENT_DELAY_MS = 400L
+        private const val MIN_FREE = 60L * 1024 * 1024
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var prefs: Prefs
+    private var notificationLocales: LocaleList? = null
+    private var projection: MediaProjection? = null
+    private var projectionCallback: MediaProjection.Callback? = null
+    private var engine: Engine? = null
+    private var output: Output? = null
+    private var lastStartId = 0
+    private var destroyed = false
+    private val highlightTimes = ArrayList<Long>()
+    @Volatile private var cancelled = false
+    private var startWake = CountDownLatch(1)
+    private var srcScreen = false
+    private var srcSys = false
+    private var srcMic = false
+    private var safetyReceiver: BroadcastReceiver? = null
+    private val storageCheck = object : Runnable {
+        override fun run() {
+            if (RecState.s != RecState.S.RECORDING && RecState.s != RecState.S.PAUSED) return
+            try {
+                val free = output?.stagingFreeBytes()
+                    ?: StatFs(Environment.getExternalStorageDirectory().path).availableBytes
+                if (free < MIN_FREE) {
+                    Log.w("LiteRec", "Finalizing because storage is almost full")
+                    stopRecording()
+                    return
+                }
+            } catch (_: Exception) { }
+            main.postDelayed(this, 5000)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = Prefs(this)
+        updateChannel()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (resources.configuration.locales == notificationLocales) return
+        updateChannel()
+        if (RecState.s != RecState.S.IDLE) notifyRec()
+    }
+
+    private fun updateChannel() {
+        notificationLocales = resources.configuration.locales
+        Platform.lowPriorityChannel(this, CH_REC, getText(R.string.rec_status_recording))
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
+        when (intent?.action) {
+            ACTION_START -> {
+                val owner = intent.getStringExtra(X_CONSENT_OWNER)
+                if (owner != null && RecState.ownsConsent(owner)) {
+                    try { start(intent) } finally { RecState.releaseConsent(owner) }
+                } else if (RecState.s == RecState.S.IDLE) {
+                    stopSelf(startId)
+                }
+            }
+            ACTION_STOP -> stopRecording()
+            ACTION_PAUSE -> pause(true)
+            ACTION_RESUME -> pause(false)
+            ACTION_MARK -> markHighlight()
+            else -> Unit
+        }
+        if (intent?.action != ACTION_START && RecState.s == RecState.S.IDLE) stopSelf(startId)
+        return START_NOT_STICKY
+    }
+
+    // ------------------------------------------------------------ start
+
+    @Suppress("DEPRECATION")
+    private fun start(i: Intent) {
+        if (RecState.s != RecState.S.IDLE) return
+        srcScreen = i.getBooleanExtra(X_SCREEN, false)
+        srcSys = Platform.playbackCapture && i.getBooleanExtra(X_SYS, false)
+        srcMic = i.getBooleanExtra(X_MIC, false)
+        val projecting = srcScreen || srcSys
+        val result = i.getIntExtra(X_CODE, 0)
+        val data = if (!projecting) null
+            else if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(X_DATA, Intent::class.java)
+            else i.getParcelableExtra<Intent>(X_DATA)
+        i.removeExtra(X_DATA)
+        if (projecting && (result != Activity.RESULT_OK || data == null)) {
+            abort(getString(R.string.glass_projection_denied))
+            return
+        }
+        if ((srcMic || srcSys) && !Platform.granted(this, Manifest.permission.RECORD_AUDIO)) {
+            abort(getString(R.string.glass_audio_permission))
+            return
+        }
+        if (Platform.legacyStorage && !Platform.granted(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
+            abort(getString(R.string.compat_storage_required))
+            return
+        }
+        if (!(projecting || srcMic)) {
+            cleanup()
+            return
+        }
+
+        var types = 0
+        if (projecting) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        if (srcMic && Build.VERSION.SDK_INT >= 30) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        try {
+            Platform.promote(this, ID_REC, recNotification(), types)
+        } catch (e: Exception) {
+            Log.w("QingLu", "Could not promote the recorder to foreground", e)
+            Ui.toast(this, R.string.rec_start_failed)
+            stopSelf()
+            return
+        }
+        if (projecting && data != null) {
+            try {
+                val p = checkNotNull(getSystemService(MediaProjectionManager::class.java).getMediaProjection(result, data)) {
+                    getString(R.string.glass_projection_denied)
+                }
+                projection = p
+                val callback = object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        if (projection === p) stopRecording()
+                    }
+                }
+                projectionCallback = callback
+                p.registerCallback(callback, main)
+            } catch (e: Exception) {
+                Log.w("QingLu", "MediaProjection acquisition failed", e)
+                abort(getString(R.string.rec_projection_failed))
+                return
+            }
+        }
+
+        cancelled = false
+        highlightTimes.clear()
+        RecState.highlightCount = 0
+        RecState.videoProfile = null
+        val n = if (i.getBooleanExtra(X_SKIP_COUNTDOWN, false)) 0 else prefs.countdown
+        val now = SystemClock.elapsedRealtime()
+        val notBefore = if (srcScreen || srcSys)
+            i.getLongExtra(X_CONSENT_AT, now).coerceAtMost(now) + POST_CONSENT_DELAY_MS
+        else 0L
+        val wake = CountDownLatch(1)
+        startWake = wake
+        RecState.countdown = n
+        RecState.s = RecState.S.COUNTDOWN
+        RecState.post()
+        notifyRec()
+        registerSafetyReceiver()
+        Thread({ begin(n, notBefore, wake) }, "rec-start").start()
+    }
+
+    private fun begin(n: Int, notBefore: Long, wake: CountDownLatch) {
+        var prepared: Output? = null
+        try {
+            var left = n
+            while (left > 0 && !cancelled) {
+                RecState.countdown = left
+                RecState.post()
+                main.post { if (!destroyed && RecState.s == RecState.S.COUNTDOWN) notifyRec() }
+                if (wake.await(1L, TimeUnit.SECONDS)) break
+                left--
+            }
+            if (cancelled) { main.post { cleanup() }; return }
+            RecState.countdown = 0
+            RecState.post()
+
+            // Wait for the permission window to leave the compositor before starting the engine.
+            val remaining = (notBefore - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            if (wake.await(remaining, TimeUnit.MILLISECONDS) || cancelled) {
+                main.post { cleanup() }
+                return
+            }
+
+            val cands = if (srcScreen) Caps.candidates(this, prefs) else emptyList()
+            if (cancelled) {
+                main.post { cleanup() }
+                return
+            }
+            val out = Outputs.create(this, prefs, srcScreen).also { prepared = it }
+            if (cancelled) {
+                runCatching { out.finish(false) }
+                main.post { cleanup() }
+                return
+            }
+            val cfg = Engine.Cfg(
+                srcScreen, srcSys, srcMic, cands,
+                resources.displayMetrics.densityDpi,
+                prefs.sampleRate, prefs.audioKbps * 1000, prefs.sysGain, prefs.micGain
+            )
+            val eng = Engine(cfg, projection, out, onAudioOmitted = {
+                main.post { if (!destroyed && !cancelled) Ui.toast(this, getString(R.string.gate_audio_omitted)) }
+            }) { msg ->
+                main.post {
+                    Log.w("LiteRec", msg)
+                    stopRecording(updateNotification = !destroyed)
+                }
+            }
+            eng.start()
+            val chosen = eng.chosen
+            main.post {
+                engine = eng
+                output = out
+                RecState.beginTimer(eng.playbackElapsedMs())
+                RecState.videoProfile = chosen?.let { RecState.VideoProfile(it, eng.chosenBitrate) }
+                RecState.s = RecState.S.RECORDING
+                if (cancelled) {
+                    stopRecording(updateNotification = !destroyed)
+                    return@post
+                }
+                if (out.fellBack) Ui.toast(this, R.string.rec_folder_fallback)
+                if (chosen != null && !chosen.requested) {
+                    Ui.toast(this, getString(R.string.compat_video_adapted, chosen.label))
+                }
+                RecordingFeedback.started(this)
+                RecState.post()
+                notifyRec()
+                main.postDelayed(storageCheck, 5000L)
+            }
+        } catch (e: Throwable) {
+            runCatching { prepared?.finish(false) }
+            main.post {
+                if (!cancelled) {
+                    Log.w("QingLu", "Could not start recording", e)
+                    Ui.toast(this, R.string.rec_start_failed)
+                }
+                cleanup()
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun registerSafetyReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                stopRecording(updateNotification = !destroyed)
+            }
+        }
+        val events = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_BATTERY_LOW)
+            addAction(Intent.ACTION_SHUTDOWN)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, events, Context.RECEIVER_NOT_EXPORTED)
+            else registerReceiver(receiver, events)
+            safetyReceiver = receiver
+        } catch (e: RuntimeException) {
+            Log.w("LiteRec", "Unable to register recording safety events", e)
+        }
+    }
+
+    private fun unregisterSafetyReceiver() {
+        val receiver = safetyReceiver ?: return
+        safetyReceiver = null
+        try { unregisterReceiver(receiver) } catch (_: IllegalArgumentException) { }
+    }
+
+    private fun markHighlight() {
+        if (RecState.s != RecState.S.RECORDING || !srcScreen) return
+        val eng = engine ?: return
+        highlightTimes.add(eng.elapsedUs())
+        RecState.highlightCount = highlightTimes.size
+        RecState.post()
+    }
+
+    // ------------------------------------------------------------ pause / stop
+
+    private fun pause(p: Boolean) {
+        val e = engine ?: return
+        if (p && RecState.s == RecState.S.RECORDING) {
+            e.pause()
+            RecState.pauseTimer()
+            RecState.s = RecState.S.PAUSED
+        } else if (!p && RecState.s == RecState.S.PAUSED) {
+            e.resume()
+            RecState.resumeTimer()
+            RecState.s = RecState.S.RECORDING
+        } else return
+        RecState.post()
+        notifyRec()
+    }
+
+    private fun stopRecording(updateNotification: Boolean = true) {
+        when (RecState.s) {
+            RecState.S.COUNTDOWN -> {
+                cancelled = true
+                startWake.countDown()
+                return
+            }
+            RecState.S.RECORDING, RecState.S.PAUSED -> {}
+            else -> return
+        }
+        if (RecState.s == RecState.S.RECORDING) RecState.pauseTimer()
+        RecState.s = RecState.S.SAVING
+        RecState.post()
+        if (updateNotification) notifyRec()
+        main.removeCallbacks(storageCheck)
+        unregisterSafetyReceiver()
+        val marks = highlightTimes.toList()
+        val durationMs = RecState.elapsed()
+        val capture = projection
+        val callback = projectionCallback
+        projection = null
+        projectionCallback = null
+        Thread({ finalizeRecording(marks, durationMs, capture, callback) }, "rec-finish").start()
+    }
+
+    private fun finalizeRecording(
+        marks: List<Long>, durationMs: Long, capture: MediaProjection?, callback: MediaProjection.Callback?
+    ) {
+        val eng = engine
+        val out = output
+        val muxed = try {
+            eng?.stop() ?: false
+        } catch (e: Throwable) {
+            Log.w("LiteRec", "Could not finalize the muxer", e)
+            false
+        } finally {
+            releaseProjection(capture, callback)
+        }
+        val playable = muxed && out != null && runCatching { out.isPlayable() }.getOrDefault(false)
+        val bytes = if (playable) runCatching { out?.sizeBytes() ?: -1L }.getOrDefault(-1L)
+            else -1L
+        val ok = try {
+            out?.finish(playable)
+            playable
+        } catch (e: Exception) {
+            Log.w("LiteRec", "Could not publish the recording", e)
+            false
+        }
+        val sidecarFailed = if (ok && out?.video == true && eng != null && marks.isNotEmpty()) {
+            val origin = eng.fileOriginUs()
+            val text = buildString {
+                marks.forEachIndexed { index, pts ->
+                    appendLine(getString(R.string.monitor_mark_line, Highlights.timecode(pts - origin), index + 1))
+                }
+            }
+            try {
+                out.writeHighlights(text)
+                false
+            } catch (e: Exception) {
+                Log.w("LiteRec", "Could not write highlight file", e)
+                true
+            }
+        } else false
+        main.post {
+            if (ok && out != null) {
+                RecState.lastUri = out.uri
+                RecState.lastName = out.name
+                RecState.lastVideo = out.video
+                val time = Ui.fmtTime(durationMs)
+                val feedback = if (bytes > 0L) getString(R.string.dot_saved_size, time, Ui.fmtSize(this, bytes))
+                    else getString(R.string.dot_saved_feedback, time)
+                val result = when {
+                    eng?.failureMessage != null -> getString(R.string.gate_saved_partial, feedback)
+                    out.fellBack -> getString(R.string.gate_saved_default, feedback)
+                    else -> feedback
+                }
+                val message = if (sidecarFailed) getString(R.string.dot_saved_marks_failed, result) else result
+                RecordingFeedback.saved(this)
+                Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+            } else if (!cancelled || eng?.failureMessage != null) {
+                Toast.makeText(applicationContext, getText(R.string.dot_recording_failed), Toast.LENGTH_SHORT).show()
+            }
+            cleanup()
+        }
+    }
+
+    private fun abort(msg: String) {
+        Ui.toast(this, msg)
+        cleanup()
+    }
+
+    private fun cleanup() {
+        main.removeCallbacks(storageCheck)
+        unregisterSafetyReceiver()
+        engine = null
+        output = null
+        val finishedProjection = projection
+        val callback = projectionCallback
+        projection = null
+        projectionCallback = null
+        releaseProjection(finishedProjection, callback)
+        RecState.videoProfile = null
+        RecState.s = RecState.S.IDLE
+        RecState.post()
+        if (!destroyed) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelfResult(lastStartId)
+        }
+    }
+
+    private fun releaseProjection(capture: MediaProjection?, callback: MediaProjection.Callback?) {
+        if (capture == null) return
+        if (callback != null) runCatching { capture.unregisterCallback(callback) }
+        runCatching { capture.stop() }
+    }
+
+    override fun onDestroy() {
+        destroyed = true
+        stopRecording(updateNotification = false)
+        main.removeCallbacks(storageCheck)
+        unregisterSafetyReceiver()
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------ notifications
+
+    private fun svc(action: String, code: Int): PendingIntent = PendingIntent.getService(
+        this, code, Intent(this, RecorderService::class.java).setAction(action),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+
+    @Suppress("DEPRECATION")
+    private fun recNotification(): Notification {
+        val s = RecState.s
+        val what = listOfNotNull(
+            if (srcScreen) getText(R.string.rec_source_screen) else null,
+            if (srcSys) getText(R.string.rec_source_device) else null,
+            if (srcMic) getText(R.string.rec_source_mic) else null
+        ).joinToString(" + ")
+        val title = when (s) {
+            RecState.S.COUNTDOWN -> if (RecState.countdown > 0)
+                getString(R.string.monitor_countdown, RecState.countdown) else getText(R.string.monitor_wait)
+            RecState.S.PAUSED -> getText(R.string.monitor_paused)
+            RecState.S.SAVING -> getText(R.string.monitor_saving)
+            else -> getText(R.string.rec_status_recording)
+        }
+        val open = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val b = Platform.notification(this, CH_REC)
+            .setSmallIcon(R.drawable.ic_notif)
+            .setContentTitle(title)
+            .setContentText(what)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(open)
+        if (s == RecState.S.RECORDING) {
+            b.setShowWhen(true).setUsesChronometer(true).setWhen(System.currentTimeMillis() - RecState.elapsed())
+        } else {
+            b.setShowWhen(false)
+        }
+        if (s == RecState.S.RECORDING) b.addAction(Notification.Action.Builder(0, getText(R.string.action_pause), svc(ACTION_PAUSE, 1)).build())
+        if (s == RecState.S.RECORDING && srcScreen) {
+            b.addAction(Notification.Action.Builder(0, getString(R.string.monitor_mark), svc(ACTION_MARK, 4)).build())
+        }
+        if (s == RecState.S.PAUSED) b.addAction(Notification.Action.Builder(0, getText(R.string.action_resume), svc(ACTION_RESUME, 2)).build())
+        if (s != RecState.S.SAVING) b.addAction(Notification.Action.Builder(0, getText(R.string.monitor_stop), svc(ACTION_STOP, 3)).build())
+        return b.build()
+    }
+
+    private fun notifyRec() {
+        getSystemService(NotificationManager::class.java).notify(ID_REC, recNotification())
+    }
+
+}
