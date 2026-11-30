@@ -1,40 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <path android:pathData="M0,0H108V108H0Z">
-        <aapt:attr name="android:fillColor">
-            <gradient android:type="linear"
-                android:startX="5" android:startY="106"
-                android:endX="103" android:endY="4">
-                <item android:offset="0" android:color="#090D18" />
-                <item android:offset="0.56" android:color="#0E1427" />
-                <item android:offset="1" android:color="#141B33" />
-            </gradient>
-        </aapt:attr>
-    </path>
+    <path android:pathData="M0,0H108V108H0Z"
+        android:fillColor="@color/launcher_gradient_01" />
 
-    <path android:pathData="M0,0H108V108H0Z">
-        <aapt:attr name="android:fillColor">
-            <gradient android:type="radial" android:centerX="23" android:centerY="22" android:gradientRadius="53">
-                <item android:offset="0" android:color="#2800D2FF" />
-                <item android:offset="0.57" android:color="#1000D2FF" />
-                <item android:offset="1" android:color="#0000D2FF" />
-            </gradient>
-        </aapt:attr>
-    </path>
+    <path android:pathData="M0,0H108V108H0Z"
+        android:fillColor="@color/launcher_gradient_02" />
 
-    <path android:pathData="M0,0H108V108H0Z">
-        <aapt:attr name="android:fillColor">
-            <gradient android:type="radial" android:centerX="88" android:centerY="87" android:gradientRadius="56">
-                <item android:offset="0" android:color="#2E6E3AFF" />
-                <item android:offset="0.55" android:color="#146E3AFF" />
-                <item android:offset="1" android:color="#006E3AFF" />
-            </gradient>
-        </aapt:attr>
-    </path>
+    <path android:pathData="M0,0H108V108H0Z"
+        android:fillColor="@color/launcher_gradient_03" />
 </vector>

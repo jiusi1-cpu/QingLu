@@ -6,8 +6,17 @@ internal object Highlights {
     fun overlayClock(ms: Long): String {
         val s = ms.coerceAtLeast(0L) / 1000L
         val hours = s / 3600L
-        return if (hours == 0L) String.format(Locale.ROOT, "%02d:%02d", s / 60L, s % 60L)
-        else String.format(Locale.ROOT, "%d:%02d:%02d", hours, s / 60L % 60L, s % 60L)
+        return buildString(if (hours == 0L) 5 else 8) {
+            if (hours != 0L) append(hours).append(':')
+            appendClockField(s / 60L % 60L)
+            append(':')
+            appendClockField(s % 60L)
+        }
+    }
+
+    private fun StringBuilder.appendClockField(value: Long) {
+        if (value < 10L) append('0')
+        append(value)
     }
 
     fun clock(ms: Long): String {

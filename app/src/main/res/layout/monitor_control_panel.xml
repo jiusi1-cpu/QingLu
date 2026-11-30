@@ -13,6 +13,21 @@
         style="@style/MonitorLabel"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:labelFor="@+id/monitor_resolution_group"
+        android:text="@string/monitor_resolution_presets" />
+
+    <com.literec.GlassSegmentedControl
+        android:id="@id/monitor_resolution_group"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_glass_track" />
+
+    <TextView
+        style="@style/MonitorLabel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="22dp"
         android:labelFor="@+id/monitor_fps_group"
         android:text="@string/monitor_fps" />
 

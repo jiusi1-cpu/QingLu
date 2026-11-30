@@ -14,6 +14,10 @@
     <string name="monitor_more">More actions</string>
     <string name="monitor_last_video">Play last recording</string>
     <string name="monitor_fps">Frame rate</string>
+    <string name="monitor_resolution_presets">Resolution · 1080p recommended</string>
+    <string name="monitor_resolution_native">Native</string>
+    <string name="monitor_resolution_1080" translatable="false">1080p</string>
+    <string name="monitor_resolution_1440" translatable="false">1440p HD</string>
     <string name="monitor_bitrate">Bitrate</string>
     <string name="monitor_audio">Audio</string>
     <string name="monitor_audio_internal">Device</string>
@@ -205,4 +209,5 @@
     <string name="editor_seek_back_tenth" translatable="false">−0.1</string>
     <string name="editor_seek_forward_tenth" translatable="false">+0.1</string>
     <string name="editor_seek_forward_second" translatable="false">+1 s</string>
+    <string name="rec_hardware_encoder_unavailable">No usable hardware video encoder. Try a lower resolution or record audio only.</string>
 </resources>

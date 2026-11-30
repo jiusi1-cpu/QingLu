@@ -57,6 +57,7 @@ class GlassSegmentedControl @JvmOverloads constructor(
     private var pressScale = 1f
     private var shift: ValueAnimator? = null
     private var press: ValueAnimator? = null
+    private var motionActive = false
 
     init {
         setWillNotDraw(false)
@@ -108,7 +109,7 @@ class GlassSegmentedControl @JvmOverloads constructor(
                     if (scale != button.textScaleX) button.textScaleX = scale
                 }
             }
-            GlassMotion.attach(button, ::pressThumb)
+            GlassMotion.attach(button, { motionActive }, ::pressThumb)
             buttons.add(button)
             choices.addView(button, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         }
@@ -123,7 +124,7 @@ class GlassSegmentedControl @JvmOverloads constructor(
         renderLabels()
         shift?.cancel()
         stretch = 0f
-        if (index == -1 || position < 0f || !animate || !GlassMotion.animationsEnabled()) {
+        if (index == -1 || position < 0f || !animate || !motionActive || !GlassMotion.animationsEnabled()) {
             position = index.toFloat()
             invalidate()
             return
@@ -150,6 +151,12 @@ class GlassSegmentedControl @JvmOverloads constructor(
         renderLabels()
     }
 
+    fun setMotionActive(active: Boolean) {
+        if (motionActive == active) return
+        motionActive = active
+        if (!active) cancelMotion()
+    }
+
     private fun renderLabels() {
         for ((index, child) in buttons.withIndex()) {
             val selected = index == selectedIndex
@@ -166,6 +173,7 @@ class GlassSegmentedControl @JvmOverloads constructor(
     private fun pressThumb(down: Boolean) {
         press?.cancel()
         val target = if (down) .94f else 1f
+        if (!motionActive) return
         if (!GlassMotion.animationsEnabled()) {
             pressScale = 1f
             invalidate()
@@ -210,11 +218,20 @@ class GlassSegmentedControl @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        cancelMotion()
+        super.onDetachedFromWindow()
+    }
+
+    private fun cancelMotion() {
         shift?.cancel()
         press?.cancel()
+        shift = null
+        press = null
+        val dirty = position != selectedIndex.toFloat() || stretch != 0f || pressScale != 1f
         position = selectedIndex.toFloat()
         stretch = 0f
         pressScale = 1f
-        super.onDetachedFromWindow()
+        for (button in buttons) GlassMotion.reset(button)
+        if (dirty) invalidate()
     }
 }

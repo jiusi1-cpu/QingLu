@@ -25,16 +25,16 @@ internal object GlassMotion {
 
     fun animationsEnabled(): Boolean = Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled()
 
-    fun attach(view: View, onPressure: ((Boolean) -> Unit)? = null) {
+    fun attach(view: View, canAnimate: () -> Boolean, onPressure: ((Boolean) -> Unit)? = null) {
         view.isHapticFeedbackEnabled = true
         view.setOnTouchListener { touched, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> if (touched.isEnabled) {
-                    scale(touched, true)
+                    scale(touched, true, canAnimate())
                     onPressure?.invoke(true)
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    scale(touched, false)
+                    scale(touched, false, canAnimate())
                     onPressure?.invoke(false)
                 }
             }
@@ -42,10 +42,18 @@ internal object GlassMotion {
         }
     }
 
-    private fun scale(view: View, down: Boolean) {
+    fun reset(view: View) {
+        view.animate().cancel()
+        view.isPressed = false
+        view.scaleX = 1f
+        view.scaleY = 1f
+        view.jumpDrawablesToCurrentState()
+    }
+
+    private fun scale(view: View, down: Boolean, animate: Boolean) {
         view.animate().cancel()
         val target = if (down) .94f else 1f
-        if (animationsEnabled()) {
+        if (animate && animationsEnabled()) {
             view.animate().scaleX(target).scaleY(target)
                 .setDuration(if (down) PRESS_MS else RELEASE_MS)
                 .setInterpolator(if (down) settle else overshoot)

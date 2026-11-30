@@ -116,9 +116,11 @@ class SettingsActivity : Activity() {
         val out = ArrayList<Pair<Int, String>>()
         out.add(0 to getString(R.string.settings_native_resolution, nw, nh))
         listOf(2160 to "4K", 1440 to "1440p", 1080 to "1080p", 720 to "720p", 480 to "480p").forEach { (s, l) ->
-            if (s < ns) {
+            if (s < ns || s == p.resolution) {
                 val (w, h) = Caps.size(n, s, p.orientation, v)
-                if (v == null || v.isSizeSupported(w, h)) out.add(s to getString(R.string.settings_resolution_size, l, w, h))
+                if (s == p.resolution || v == null || v.isSizeSupported(w, h)) {
+                    out.add(s to getString(R.string.settings_resolution_size, l, w, h))
+                }
             }
         }
         return out

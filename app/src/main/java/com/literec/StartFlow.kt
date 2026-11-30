@@ -215,7 +215,7 @@ class StartFlow(
     }
 
     private fun dispatch() {
-        if (!resumed) return
+        if (!resumed || activity.isFinishing) return
         if (Build.VERSION.SDK_INT >= 34 && microphone && !activity.hasWindowFocus()) return
         val command = pendingCommand ?: return
         pendingCommand = null
@@ -223,7 +223,9 @@ class StartFlow(
             handleRequiredPermissions()
             return
         }
-        val accepted = try { Platform.startForegroundService(activity, command) != null }
+        // The launcher remains visible until the service handles the ticket. A rejected
+        // ticket may stop before promotion without triggering the foreground-start timeout.
+        val accepted = try { activity.startService(command) != null }
             catch (_: RuntimeException) { false }
         if (accepted) {
             // The service releases the request latch after it handles this start command.
@@ -245,6 +247,7 @@ class StartFlow(
     }
 
     fun dispose(changingConfigurations: Boolean) {
+        pendingCommand = null
         prompt?.dismiss()
         prompt = null
         if (!changingConfigurations && ownsRequest) {

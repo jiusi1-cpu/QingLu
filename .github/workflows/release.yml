@@ -74,7 +74,14 @@ jobs:
           sdk="$ANDROID_HOME/build-tools/36.0.0"
           apk='app/build/outputs/apk/release/app-release.apk'
           "$sdk/zipalign" -c 4 "$apk"
-          signer="$("$sdk/apksigner" verify --min-sdk-version 24 --print-certs "$apk")"
+          # Include API 23 to exercise V1 explicitly. The installation minimum is API 24.
+          signer="$("$sdk/apksigner" verify --min-sdk-version 23 --verbose --print-certs "$apk")"
+          for scheme in 'v1 scheme (JAR signing)' 'v2 scheme (APK Signature Scheme v2)' 'v3 scheme (APK Signature Scheme v3)'; do
+            if ! grep -Fxq "Verified using $scheme: true" <<< "$signer"; then
+              printf '::error::Missing APK signature using %s\n' "$scheme"
+              exit 1
+            fi
+          done
           if [[ -n "$EXPECTED_SIGNER" ]]; then
             actual="$(awk -F ': ' '/^Signer #1 certificate SHA-256 digest:/ { print $2 }' <<< "$signer")"
             expected="${EXPECTED_SIGNER//:/}"

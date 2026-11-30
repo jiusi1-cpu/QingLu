@@ -14,6 +14,8 @@
     <string name="monitor_more">その他の操作</string>
     <string name="monitor_last_video">最後の録画を再生</string>
     <string name="monitor_fps">フレームレート</string>
+    <string name="monitor_resolution_presets">解像度 · 推奨 1080p</string>
+    <string name="monitor_resolution_native">原寸</string>
     <string name="monitor_bitrate">ビットレート</string>
     <string name="monitor_audio">音声</string>
     <string name="monitor_audio_internal">内部音声</string>
@@ -180,4 +182,5 @@
     <string name="editor_discard_prompt">変更を破棄しますか？</string>
     <string name="editor_discard">破棄</string>
     <string name="editor_keep_editing">編集を続ける</string>
+    <string name="rec_hardware_encoder_unavailable">利用できるハードウェア動画エンコーダーがありません。解像度を下げるか、音声のみ録音してください。</string>
 </resources>

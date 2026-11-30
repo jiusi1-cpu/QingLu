@@ -35,7 +35,7 @@ class Prefs(ctx: Context) {
     var mic by P("mic", false)
 
     // Video
-    var resolution by P("resolution", 0)      // short side in px; 0 = native
+    var resolution by P("resolution", 1080)   // short side in px; 0 = native
     var fps by P("fps", 60)
     var bitrateMbps by P("bitrate", 25)       // 0 = auto
     var hevc by P("hevc", true)

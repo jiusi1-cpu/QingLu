@@ -14,6 +14,8 @@
     <string name="monitor_more">Weitere Aktionen</string>
     <string name="monitor_last_video">Letzte Aufnahme abspielen</string>
     <string name="monitor_fps">Bildrate</string>
+    <string name="monitor_resolution_presets">Auflösung · 1080p empfohlen</string>
+    <string name="monitor_resolution_native">Original</string>
     <string name="monitor_bitrate">Bitrate</string>
     <string name="monitor_audio">Audio</string>
     <string name="monitor_audio_internal">Systemton</string>
@@ -180,4 +182,5 @@
     <string name="editor_discard_prompt">Änderungen verwerfen?</string>
     <string name="editor_discard">Verwerfen</string>
     <string name="editor_keep_editing">Weiter bearbeiten</string>
+    <string name="rec_hardware_encoder_unavailable">Kein nutzbarer Hardware-Videocodec. Wähle eine niedrigere Auflösung oder nimm nur Ton auf.</string>
 </resources>

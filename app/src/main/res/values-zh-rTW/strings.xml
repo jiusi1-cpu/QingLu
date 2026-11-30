@@ -14,6 +14,8 @@
     <string name="monitor_more">更多操作</string>
     <string name="monitor_last_video">播放剛儲存的錄製內容</string>
     <string name="monitor_fps">影格率</string>
+    <string name="monitor_resolution_presets">解析度 · 建議 1080p</string>
+    <string name="monitor_resolution_native">原畫</string>
     <string name="monitor_bitrate">位元率</string>
     <string name="monitor_audio">音訊</string>
     <string name="monitor_audio_internal">內錄</string>
@@ -180,4 +182,5 @@
     <string name="editor_discard_prompt">捨棄變更？</string>
     <string name="editor_discard">捨棄</string>
     <string name="editor_keep_editing">繼續編輯</string>
+    <string name="rec_hardware_encoder_unavailable">目前沒有可用的硬體影片編碼器。請降低解析度，或改成僅錄音。</string>
 </resources>

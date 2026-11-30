@@ -1,35 +1,26 @@
 package com.literec
 
-import android.annotation.SuppressLint
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioPlaybackCaptureConfiguration
-import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
-import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.min
 
-/**
- * One recording session. Each source is an independent pipeline and only exists if enabled:
- *   screen       -> VirtualDisplay -> MediaCodec(surface) ----------------\
- *   system audio -> AudioRecord(playback capture) -\                       >-> MediaMuxer -> file
- *   mic          -> AudioRecord(mic) --------------+-> mixer -> AAC -------/
- * All timestamps share one monotonic clock (System.nanoTime) and are forced to be increasing.
- */
+/** One capture session, with independent codec callback threads and a single MP4 writer. */
 class Engine(
     private val cfg: Cfg,
     private val projection: MediaProjection?,
@@ -43,21 +34,15 @@ class Engine(
         val rate: Int, val audioBps: Int, val sysGain: Int, val micGain: Int
     )
 
-    companion object {
-        const val CHUNK = 1024 // frames per AAC input chunk
-        private fun nowUs() = System.nanoTime() / 1000
-    }
+    private class PauseState(val sinceUs: Long = -1, val removedUs: Long = 0, val resumedUs: Long = 0)
 
-    @Volatile private var running = false
-    @Volatile var paused = false; private set
-    @Volatile private var needKey = false
-    @Volatile private var stopDeadlineNs = Long.MAX_VALUE
-    private var pauseStartUs = 0L
-    @Volatile private var pausedTotalUs = 0L
-    private var recordStartUs = 0L
-    private val errored = AtomicBoolean(false)
+    @Volatile private var pauseState = PauseState()
+    @Volatile private var closing = false
+    @Volatile private var recordStartUs = 0L
     private val stopped = AtomicBoolean(false)
-    private val requestSyncFrame = AtomicBoolean(false)
+    private val errored = AtomicBoolean(false)
+    private var lastSyncRequestNs = 0L
+    private val syncFrame = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
     @Volatile private var workerError: String? = null
     val failureMessage: String?
         get() = workerError ?: if (::muxer.isInitialized && muxer.failed) muxer.error else null
@@ -66,55 +51,65 @@ class Engine(
     var chosen: Caps.Cand? = null; private set
     var chosenBitrate = 0; private set
 
-    private var vEnc: MediaCodec? = null
-    private var vSurface: Surface? = null
-    private var vDisplay: VirtualDisplay? = null
-    private var vThread: Thread? = null
+    @Volatile private var videoCodec: MediaCodec? = null
+    @Volatile private var audioCodec: MediaCodec? = null
+    private var videoThread: HandlerThread? = null
+    private var audioThread: HandlerThread? = null
+    private var videoHandler: Handler? = null
+    private var audioHandler: Handler? = null
+    private var surface: Surface? = null
+    private var display: VirtualDisplay? = null
+    @Volatile private var capture: RecordingAudio? = null
+    private val videoDone = CountDownLatch(1)
+    private val audioDone = CountDownLatch(1)
 
-    private var aEnc: MediaCodec? = null
-    private var aThread: Thread? = null
-    private var sysRec: AudioRecord? = null
-    private var micRec: AudioRecord? = null
-    private var outCh = 1
-
-    private val hasAudio get() = cfg.sys || cfg.mic
-
-    private fun fail(msg: String) {
+    private fun fail(message: String) {
         if (errored.compareAndSet(false, true)) {
-            workerError = msg
-            onError(msg)
+            workerError = message
+            onError(message)
         }
     }
 
-    // ---------------------------------------------------------------- lifecycle
-
-    fun start() {
-        muxer = SafeMuxer(out.newMuxer(), cfg.screen, hasAudio, onAudioOmitted)
+    fun start(shouldStart: () -> Boolean = { true }) {
+        val hasAudio = cfg.sys || cfg.mic
+        muxer = SafeMuxer(out::newMuxer, cfg.screen, hasAudio, {
+            capture?.disable()
+            onAudioOmitted()
+        }) {
+            fail("Couldn't write to the file ($it)")
+        }
         try {
-            if (cfg.screen) prepareVideo()
-            if (hasAudio) {
-                try { prepareAudio() }
-                catch (e: Exception) {
-                    releaseAudio()
-                    if (!muxer.abandonAudio()) throw e
-                    Log.w("LiteRec", "Audio initialization failed, keeping video", e)
-                }
-            }
-            recordStartUs = nowUs()
+            requireActive(shouldStart)
             if (cfg.screen) {
-                val c = checkNotNull(chosen)
-                vDisplay = checkNotNull(checkNotNull(projection).createVirtualDisplay(
-                    "LiteRec", c.w, c.h, cfg.dpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, vSurface, null, null
+                val thread = HandlerThread("QingLuVideoCodec").also { it.start() }
+                videoThread = thread
+                val handler = Handler(thread.looper)
+                videoHandler = handler
+                // Run selection on the callback looper, so format events see the chosen codec.
+                val selection = FutureTask<Unit> { prepareVideo(shouldStart) }
+                check(handler.post(selection))
+                try { awaitCleanup { selection.get() } }
+                catch (e: ExecutionException) { throw e.cause ?: e }
+            }
+            requireActive(shouldStart)
+            if (hasAudio) {
+                try { prepareAudio() } catch (e: Exception) { omitAudio(e) }
+            }
+            requireActive(shouldStart)
+            recordStartUs = nowUs()
+            muxer.startClock(chosenBitrate)
+            if (cfg.screen) {
+                requireActive(shouldStart)
+                val profile = checkNotNull(chosen)
+                display = checkNotNull(checkNotNull(projection).createVirtualDisplay(
+                    "QingLu", profile.w, profile.h, cfg.dpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null
                 )) { "Screen capture returned no display" }
             }
-            muxer.startClock()
-            running = true
-            if (aEnc != null) {
-                aThread = Thread({ audioLoop() }, "rec-audio").also { it.start() }
-            }
-            if (cfg.screen) {
-                vThread = Thread({ videoLoop() }, "rec-video").also { it.start() }
+            requireActive(shouldStart)
+            val input = capture
+            if (input != null) {
+                try { input.start(checkNotNull(audioCodec)) } catch (e: Exception) { omitAudio(e) }
             }
         } catch (e: Throwable) {
             closeSession()
@@ -122,397 +117,272 @@ class Engine(
         }
     }
 
+    private fun requireActive(shouldStart: () -> Boolean) {
+        if (!shouldStart()) throw CancellationException()
+    }
+
     fun pause() {
-        if (paused) return
-        pauseStartUs = nowUs()
-        paused = true
+        val state = pauseState
+        if (state.sinceUs < 0) pauseState = PauseState(nowUs(), state.removedUs, state.resumedUs)
     }
 
     fun resume() {
-        if (!paused) return
-        pausedTotalUs += nowUs() - pauseStartUs
-        needKey = true
-        requestSyncFrame.set(true)
-        paused = false
+        val state = pauseState
+        if (state.sinceUs < 0) return
+        val now = nowUs()
+        pauseState = PauseState(removedUs = state.removedUs + now - state.sinceUs, resumedUs = now)
+        videoHandler?.post { videoCodec?.let { requestSyncFrame(it, force = true) } }
     }
 
-    /** Finishes the file. Returns true if a playable file was written. */
-    fun stop(): Boolean {
-        if (!stopped.compareAndSet(false, true)) return false
-        return closeSession()
-    }
+    fun stop(): Boolean = stopped.compareAndSet(false, true) && closeSession()
 
     private fun closeSession(): Boolean {
-        stopDeadlineNs = System.nanoTime() + 4_000_000_000L
-        try {
-            try { vDisplay?.release() } catch (_: RuntimeException) { }
-        } finally {
-            vDisplay = null
-            running = false
-        }
-        var interrupted = false
-        for (thread in listOfNotNull(vThread, aThread)) {
-            while (thread.isAlive) {
-                try {
-                    thread.join()
-                } catch (_: InterruptedException) {
-                    interrupted = true
-                }
+        closing = true
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+        val hadDisplay = display != null
+        try { display?.release() } catch (_: RuntimeException) { }
+        display = null
+        capture?.endInput()
+        if (hadDisplay) {
+            videoHandler?.post {
+                try { videoCodec?.signalEndOfInputStream() }
+                catch (_: RuntimeException) { videoDone.countDown() }
             }
         }
-        try {
-            releaseAudio()
-            releaseCodec(vEnc)
-            vEnc = null
-            try { vSurface?.release() } catch (_: RuntimeException) { }
-            vSurface = null
-            return ::muxer.isInitialized && muxer.finish()
-        } finally {
-            if (interrupted) Thread.currentThread().interrupt()
+        if (hadDisplay) awaitDrain(videoDone, deadline, "video")
+        if (capture != null && audioCodec != null && muxer.acceptsAudio) awaitDrain(audioDone, deadline, "audio")
+        capture?.close()
+        capture = null
+        releaseAudioCodec()
+        val codec = videoCodec
+        videoCodec = null
+        stopCodecThread(codec, videoHandler, videoThread)
+        videoHandler = null
+        videoThread = null
+        try { surface?.release() } catch (_: RuntimeException) { }
+        surface = null
+        return muxer.finish()
+    }
+
+    private fun awaitDrain(done: CountDownLatch, deadline: Long, track: String) {
+        val drained = awaitCleanup {
+            done.await((deadline - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)
         }
+        if (!drained) fail("Timed out draining $track encoder")
     }
 
-    private fun releaseCodec(codec: MediaCodec?) {
-        if (codec == null) return
-        try { codec.stop() } catch (_: RuntimeException) { }
-        try { codec.release() } catch (_: RuntimeException) { }
+    private fun releaseAudioCodec() {
+        val codec = audioCodec
+        audioCodec = null
+        stopCodecThread(codec, audioHandler, audioThread)
+        audioThread = null
+        audioHandler = null
     }
 
-    private fun releaseAudio() {
-        stopRecs()
-        releaseCodec(aEnc)
-        aEnc = null
-    }
-
-    private fun stopRecs() {
-        for (r in listOf(sysRec, micRec)) {
-            if (r == null) continue
-            try { if (r.recordingState == AudioRecord.RECORDSTATE_RECORDING) r.stop() } catch (_: Exception) { }
-            try { r.release() } catch (_: Exception) { }
+    private fun stopCodecThread(codec: MediaCodec?, handler: Handler?, thread: HandlerThread?) {
+        if (codec != null) {
+            checkNotNull(handler).post {
+                try { codec.stop() } catch (_: RuntimeException) { }
+                try { codec.release() } catch (_: RuntimeException) { }
+            }
         }
-        sysRec = null; micRec = null
+        thread?.quitSafely()
+        if (thread != null) awaitCleanup { thread.join() }
     }
 
-    // ---------------------------------------------------------------- timestamps
+    private fun nowUs() = System.nanoTime() / 1_000L
 
-    /** Raw monotonic timestamp -> file timestamp (µs from start, pauses removed). -1 = drop. */
-    private fun adjust(rawUs: Long): Long {
-        if (paused) return -1
-        val t = rawUs - recordStartUs - pausedTotalUs
-        return if (t < 0) 0 else t
+    private fun adjust(rawUs: Long, state: PauseState = pauseState): Long {
+        if (state.sinceUs >= 0 || rawUs < state.resumedUs) return -1L
+        return (rawUs - recordStartUs - state.removedUs).coerceAtLeast(0L)
     }
 
-    /** Same monotonic clock and pause adjustment used to timestamp encoded samples. */
     fun elapsedUs(): Long {
-        val end = if (paused) pauseStartUs else nowUs()
-        return (end - recordStartUs - pausedTotalUs).coerceAtLeast(0L)
+        val state = pauseState
+        val end = if (state.sinceUs >= 0) state.sinceUs else nowUs()
+        return (end - recordStartUs - state.removedUs).coerceAtLeast(0L)
     }
 
     fun fileOriginUs(): Long = muxer.firstPtsUs
 
-    fun playbackElapsedMs(): Long = (elapsedUs() - fileOriginUs()).coerceAtLeast(0L) / 1000L
+    fun playbackElapsedMs(): Long = (elapsedUs() - fileOriginUs()).coerceAtLeast(0L) / 1_000L
 
-    // ---------------------------------------------------------------- video
-
-    private fun prepareVideo() {
-        for (c in cfg.cands) {
-            var codec: MediaCodec? = null
-            var surface: Surface? = null
-            try {
-                val info = c.codec
-                codec = MediaCodec.createByCodecName(info.name)
-                val f = MediaFormat.createVideoFormat(c.mime, c.w, c.h).apply {
-                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                    setInteger(MediaFormat.KEY_BIT_RATE, c.bitrate)
-                    setInteger(MediaFormat.KEY_FRAME_RATE, c.fps)
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, c.fps.toFloat())
-                        setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-                    }
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                    setInteger(MediaFormat.KEY_PRIORITY, 0)
-                    try {
-                        val enc = info.getCapabilitiesForType(c.mime).encoderCapabilities
-                        if (enc?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) == true) {
-                            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
-                        }
-                    } catch (_: Exception) { }
-                    // Keeps frames (and timestamps) flowing on a static screen so A/V stays in sync.
-                    setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 500_000L)
+    private fun videoFormat(c: Caps.Cand, tuned: Boolean): MediaFormat =
+        MediaFormat.createVideoFormat(c.mime, c.w, c.h).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, c.bitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, c.fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            if (Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            if (tuned) {
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                if (Build.VERSION.SDK_INT >= 29) setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, c.fps.toFloat())
+                setFloat(MediaFormat.KEY_OPERATING_RATE, c.fps.toFloat())
+                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+                val caps = c.codec.getCapabilitiesForType(c.mime).encoderCapabilities
+                if (caps?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) == true) {
+                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                 }
-                codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                surface = codec.createInputSurface()
-                codec.start()
-                vEnc = codec; vSurface = surface; chosen = c
-                chosenBitrate = c.bitrate
-                return
-            } catch (e: Exception) {
-                Log.w("LiteRec", "Encoder ${c.codec.name} rejected ${c.label}", e)
-                try { surface?.release() } catch (_: Exception) { }
-                try { codec?.release() } catch (_: Exception) { }
             }
         }
-        throw IllegalStateException("This device can't encode video with any available setting")
+
+    private fun prepareVideo(shouldStart: () -> Boolean) {
+        val callback = OutputCallback(video = true, videoDone)
+        for (profile in cfg.cands) {
+            requireActive(shouldStart)
+            if (tryVideo(profile, callback, tuned = true)) return
+            requireActive(shouldStart)
+            if (tryVideo(profile, callback, tuned = false)) return
+        }
+        throw Caps.NoHardwareEncoder()
     }
 
-    private fun videoLoop() {
-        val enc = vEnc ?: return
-        val info = MediaCodec.BufferInfo()
-        var skew = Long.MIN_VALUE
-        var eosSent = false
+    private fun tryVideo(profile: Caps.Cand, callback: OutputCallback, tuned: Boolean): Boolean {
+        var codec: MediaCodec? = null
+        var input: Surface? = null
         try {
-            while (true) {
-                if (!running) {
-                    if (System.nanoTime() >= stopDeadlineNs) break
-                    if (!eosSent) {
-                        eosSent = true
-                        try { enc.signalEndOfInputStream() } catch (_: RuntimeException) { }
-                    }
-                } else if (requestSyncFrame.getAndSet(false)) {
-                    try {
-                        enc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
-                    } catch (_: RuntimeException) { }
-                }
-                val i = enc.dequeueOutputBuffer(info, 10_000)
-                if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    muxer.addTrack(true, enc.outputFormat)
-                } else if (i >= 0) {
-                    val buf = enc.getOutputBuffer(i)
-                    val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                    val config = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                    if (buf != null && info.size > 0 && !config) {
-                        if (skew == Long.MIN_VALUE) {
-                            // Normally video timestamps are CLOCK_MONOTONIC already; if not, learn the offset.
-                            val d = info.presentationTimeUs - nowUs()
-                            skew = if (abs(d) > 2_000_000L) d else 0L
-                        }
-                        var keep = true
-                        if (needKey) {
-                            if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) needKey = false else keep = false
-                        }
-                        val pts = if (keep) adjust(info.presentationTimeUs - skew) else -1L
-                        if (pts >= 0) {
-                            buf.position(info.offset)
-                            buf.limit(info.offset + info.size)
-                            info.presentationTimeUs = pts
-                            muxer.write(true, buf, info)
-                        }
-                    }
-                    enc.releaseOutputBuffer(i, false)
-                    if (eos) break
-                }
-                muxer.poll()
-                if (muxer.failed) { fail("Couldn't write to the file (${muxer.error})"); break }
-            }
+            codec = MediaCodec.createByCodecName(profile.codec.name)
+            codec.setCallback(callback, videoHandler)
+            codec.configure(videoFormat(profile, tuned), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            input = codec.createInputSurface()
+            codec.start()
         } catch (e: Exception) {
-            if (running) fail("Video encoder stopped: ${e.message}")
+            // configure/start report legacy driver failures through both IllegalArgumentException
+            // and MediaCodec.CodecException. Release this instance before retrying basic settings.
+            Log.w("QingLu", "Hardware encoder rejected " + profile.label + ", tuned=$tuned", e)
+            try { input?.release() } catch (_: RuntimeException) { }
+            try { codec?.release() } catch (_: RuntimeException) { }
+            return false
         }
+        videoCodec = codec
+        surface = input
+        chosen = profile
+        chosenBitrate = profile.bitrate
+        return true
     }
 
-    // ---------------------------------------------------------------- audio
-
-    @SuppressLint("MissingPermission")
     private fun prepareAudio() {
-        val rate = cfg.rate
-        outCh = if (cfg.sys) 2 else 1
-        if (Build.VERSION.SDK_INT >= 29 && cfg.sys) {
-            val r = createPlaybackCapture(rate, checkNotNull(projection))
-            if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); throw IllegalStateException("System audio capture unavailable") }
-            sysRec = r
-        }
-        if (cfg.mic) {
-            val fmt = AudioFormat.Builder()
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(rate)
-                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                .build()
-            val minB = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            val r = AudioRecord.Builder()
-                .setAudioSource(MediaRecorder.AudioSource.MIC)
-                .setAudioFormat(fmt)
-                .setBufferSizeInBytes(max(minB * 4, CHUNK * 2 * 8))
-                .build()
-            if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); throw IllegalStateException("Microphone unavailable") }
-            micRec = r
-        }
-        val f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, outCh).apply {
+        val input = RecordingAudio(cfg, projection, { adjust(it) }, onError = ::audioFailed)
+        capture = input
+        input.prepare()
+        val thread = HandlerThread("QingLuAudioCodec").also { it.start() }
+        audioThread = thread
+        val handler = Handler(thread.looper)
+        audioHandler = handler
+        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, cfg.rate, input.channels).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             setInteger(MediaFormat.KEY_BIT_RATE, cfg.audioBps)
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, CHUNK * 2 * 2 * 4)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, RecordingAudio.CHUNK * input.channels * 2)
         }
-        val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-        aEnc = enc
-        enc.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        enc.start()
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        audioCodec = codec
+        codec.setCallback(OutputCallback(video = false, audioDone, input), handler)
+        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        codec.start()
     }
 
-    @android.annotation.TargetApi(29)
-    @SuppressLint("MissingPermission")
-    private fun createPlaybackCapture(rate: Int, projection: MediaProjection): AudioRecord {
-        val config = AudioPlaybackCaptureConfiguration.Builder(projection)
-            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-            .addMatchingUsage(AudioAttributes.USAGE_GAME)
-            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-            .build()
-        val channel = AudioFormat.CHANNEL_IN_STEREO
-        val encoding = AudioFormat.ENCODING_PCM_16BIT
-        val format = AudioFormat.Builder().setEncoding(encoding).setSampleRate(rate).setChannelMask(channel).build()
-        val minBuffer = AudioRecord.getMinBufferSize(rate, channel, encoding)
-        return AudioRecord.Builder()
-            .setAudioPlaybackCaptureConfig(config)
-            .setAudioFormat(format)
-            .setBufferSizeInBytes(max(minBuffer * 4, CHUNK * 4 * 8))
-            .build()
+    private fun omitAudio(error: Exception) {
+        capture?.close()
+        capture = null
+        releaseAudioCodec()
+        if (!muxer.abandonAudio()) throw error
+        Log.w("QingLu", "Audio initialization failed, keeping video", error)
     }
 
-    /** Small ring buffer of PCM samples; oldest samples are dropped on overflow. */
-    private class Fifo(cap: Int) {
-        private val b = ShortArray(cap)
-        private var h = 0
-        var size = 0; private set
-        fun put(s: ShortArray, n: Int) {
-            for (i in 0 until n) {
-                if (size == b.size) { h = (h + 1) % b.size; size-- }
-                b[(h + size) % b.size] = s[i]
-                size++
+    private fun audioFailed(message: String) {
+        audioDone.countDown()
+        if (!closing && !muxer.abandonAudio()) fail("Audio recording stopped: $message")
+    }
+
+    // Call only on the video callback handler, after returning any outstanding output slot.
+    private fun requestSyncFrame(codec: MediaCodec, force: Boolean = false) {
+        if (closing || pauseState.sinceUs >= 0) return
+        val now = System.nanoTime()
+        if (!force && now - lastSyncRequestNs < 500_000_000L) return
+        lastSyncRequestNs = now
+        try { codec.setParameters(syncFrame) } catch (_: RuntimeException) { }
+    }
+
+    private inner class OutputCallback(
+        private val video: Boolean,
+        private val done: CountDownLatch,
+        private val input: RecordingAudio? = null
+    ) : MediaCodec.Callback() {
+        private var skewUs = Long.MIN_VALUE
+        private var keyFromResumeUs = 0L
+        private fun active(codec: MediaCodec) = codec === (if (video) videoCodec else audioCodec)
+
+        override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
+            if (active(codec)) input?.offer(index)
+        }
+
+        override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
+            if (active(codec)) muxer.addTrack(video, format)
+        }
+
+        private fun timestamp(info: MediaCodec.BufferInfo): Long {
+            if (!video) return info.presentationTimeUs
+            val raw = info.presentationTimeUs
+            if (skewUs == Long.MIN_VALUE) {
+                val difference = raw - nowUs()
+                skewUs = if (abs(difference) > 2_000_000L) difference else 0L
             }
+            val state = pauseState
+            val pts = adjust(raw - skewUs, state)
+            if (pts < 0 || state.resumedUs == keyFromResumeUs) return pts
+            if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) == 0) return -1L
+            keyFromResumeUs = state.resumedUs
+            return pts
         }
-        fun take(d: ShortArray, n: Int) {
-            val m = min(n, size)
-            for (i in 0 until m) { d[i] = b[h]; h = (h + 1) % b.size }
-            size -= m
-            for (i in m until n) d[i] = 0
-        }
-    }
 
-    private fun clamp(v: Int): Short = (if (v > 32767) 32767 else if (v < -32768) -32768 else v).toShort()
-
-    private fun audioLoop() {
-        val enc = aEnc ?: return
-        val rate = cfg.rate
-        val chunk = CHUNK
-        val chunkUs = chunk * 1_000_000L / rate
-        val sys = sysRec
-        val mic = micRec
-        val sysFifo = Fifo(chunk * 2 * 16)
-        val micFifo = Fifo(chunk * 16)
-        val tmp = ShortArray(chunk * 2)
-        val sysChunk = ShortArray(chunk * 2)
-        val micChunk = ShortArray(chunk)
-        val mix = ShortArray(chunk * outCh)
-        val info = MediaCodec.BufferInfo()
-        val sg = cfg.sysGain
-        val mg = cfg.micGain
-        var k = 0L
-        var anchor = 0L
-        try {
-            sys?.startRecording()
-            mic?.startRecording()
-            check(sys == null || sys.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-            check(mic == null || mic.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-            while (running && muxer.acceptsAudio) {
-                var did = false
-                if (sys != null) {
-                    val n = sys.read(tmp, 0, tmp.size, AudioRecord.READ_NON_BLOCKING)
-                    if (n < 0) throw IllegalStateException("System audio read error $n")
-                    if (n > 0) { sysFifo.put(tmp, n and 1.inv()); did = true }
-                }
-                if (mic != null) {
-                    val n = mic.read(tmp, 0, chunk, AudioRecord.READ_NON_BLOCKING)
-                    if (n < 0) throw IllegalStateException("Microphone read error $n")
-                    if (n > 0) { micFifo.put(tmp, n); did = true }
-                }
-                while (true) {
-                    val sf = sysFifo.size / 2
-                    val mf = micFifo.size
-                    val ready = when {
-                        sys != null && mic != null -> (sf >= chunk && mf >= chunk) || max(sf, mf) >= chunk * 4
-                        sys != null -> sf >= chunk
-                        else -> mf >= chunk
-                    }
-                    if (!ready) break
-                    if (sys != null) sysFifo.take(sysChunk, chunk * 2)
-                    if (mic != null) micFifo.take(micChunk, chunk)
-                    if (outCh == 2) {
-                        for (i in 0 until chunk) {
-                            val m = if (mic != null) micChunk[i] * mg / 100 else 0
-                            val l = (if (sys != null) sysChunk[2 * i] * sg / 100 else 0) + m
-                            val r = (if (sys != null) sysChunk[2 * i + 1] * sg / 100 else 0) + m
-                            mix[2 * i] = clamp(l)
-                            mix[2 * i + 1] = clamp(r)
+        override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+            if (!active(codec)) return
+            val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+            try {
+                var requestKey = false
+                try {
+                    if (info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                        val pts = timestamp(info)
+                        if (pts >= 0) {
+                            val bytes = checkNotNull(codec.getOutputBuffer(index))
+                            requestKey = muxer.write(video, bytes, info, pts)
                         }
-                    } else {
-                        for (i in 0 until chunk) mix[i] = clamp(micChunk[i] * mg / 100)
                     }
-                    if (!paused) {
-                        if (k == 0L) anchor = adjust(nowUs() - chunkUs).coerceAtLeast(0L)
-                        val pts = anchor + k * CHUNK * 1_000_000L / rate
-                        if (!queueAudio(enc, mix, pts, info)) throw IllegalStateException("AAC input stalled")
-                        k++
-                    }
-                    did = true
+                } finally {
+                    codec.releaseOutputBuffer(index, false)
                 }
-                drainAudio(enc, info)
-                muxer.poll()
-                if (muxer.failed) { fail("Couldn't write to the file (${muxer.error})"); break }
-                if (!did) Thread.sleep(4)
+                if (video && requestKey) requestSyncFrame(codec)
+            } catch (e: RuntimeException) {
+                codecFailed(e.message ?: e.javaClass.simpleName)
+            } finally {
+                if (eos) done.countDown()
             }
-            // End of stream
-            if (k == 0L || !muxer.acceptsAudio || muxer.failed) return
-            val end = anchor + k * CHUNK * 1_000_000L / rate
-            if (!queueAudio(enc, null, end, info)) return
-            while (System.nanoTime() < stopDeadlineNs && !muxer.failed) {
-                if (drainAudio(enc, info)) break
-                Thread.sleep(5)
+        }
+
+        override fun onError(codec: MediaCodec, error: MediaCodec.CodecException) {
+            if (active(codec)) codecFailed(error.diagnosticInfo)
+        }
+
+        private fun codecFailed(message: String) {
+            done.countDown()
+            if (video) {
+                if (!closing) fail("Video encoder stopped: $message")
+            } else {
+                input?.disable()
+                audioFailed(message)
             }
-        } catch (e: Exception) {
-            if (running && !muxer.abandonAudio()) fail("Audio recording stopped: ${e.message}")
-        } finally {
-            releaseAudio()
         }
     }
+}
 
-    private fun queueAudio(enc: MediaCodec, data: ShortArray?, pts: Long, info: MediaCodec.BufferInfo): Boolean {
-        var tries = 0
-        while (tries < 40) {
-            val i = enc.dequeueInputBuffer(5_000)
-            if (i >= 0) {
-                val b = enc.getInputBuffer(i) ?: return false
-                b.clear()
-                if (data != null) {
-                    b.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(data)
-                    enc.queueInputBuffer(i, 0, data.size * 2, max(0L, pts), 0)
-                } else {
-                    enc.queueInputBuffer(i, 0, 0, max(0L, pts), MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                }
-                return true
-            }
-            drainAudio(enc, info)
-            if (muxer.failed) return false
-            tries++
-        }
-        return false
-    }
-
-    /** Pulls finished AAC frames into the muxer. Returns true once end-of-stream was seen. */
-    private fun drainAudio(enc: MediaCodec, info: MediaCodec.BufferInfo): Boolean {
+/** Finish a lifecycle wait before propagating the caller's interrupt status. */
+internal inline fun <T> awaitCleanup(wait: () -> T): T {
+    var interrupted = false
+    try {
         while (true) {
-            val i = enc.dequeueOutputBuffer(info, 0)
-            if (i == MediaCodec.INFO_TRY_AGAIN_LATER) return false
-            if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                muxer.addTrack(false, enc.outputFormat)
-            } else if (i >= 0) {
-                val buf = enc.getOutputBuffer(i)
-                val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                val config = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                if (buf != null && info.size > 0 && !config) {
-                    buf.position(info.offset)
-                    buf.limit(info.offset + info.size)
-                    muxer.write(false, buf, info)
-                }
-                enc.releaseOutputBuffer(i, false)
-                if (eos) return true
-            }
+            try { return wait() } catch (_: InterruptedException) { interrupted = true }
         }
+    } finally {
+        if (interrupted) Thread.currentThread().interrupt()
     }
 }

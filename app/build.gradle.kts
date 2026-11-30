@@ -18,8 +18,9 @@ android {
         applicationId = "com.silkrec.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.0"
+        versionCode = 4
+        versionName = "1.1"
+        resourceConfigurations += listOf("en", "zh-rCN", "zh-rTW", "ja", "ko", "es", "pt-rBR", "ru", "de", "fr", "in")
     }
 
     signingConfigs {
@@ -28,6 +29,10 @@ android {
             storePassword = releaseStorePassword
             keyAlias = releaseAlias
             keyPassword = releaseKeyPassword
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+            enableV4Signing = false
         }
     }
 
@@ -37,6 +42,7 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("publicRelease")
+            vcsInfo { include = false }
         }
     }
 
@@ -49,12 +55,23 @@ android {
         freeCompilerArgs += listOf("-Xno-param-assertions", "-Xno-call-assertions", "-Xno-receiver-assertions")
     }
 
+    buildFeatures {
+        buildConfig = false
+    }
+
     dependenciesInfo {
         includeInApk = false
         includeInBundle = false
     }
     packaging {
-        resources.excludes += setOf("/META-INF/*.version", "/DebugProbesKt.bin", "/META-INF/*.kotlin_module")
+        resources.excludes += setOf(
+            "/DebugProbesKt.bin",
+            "/META-INF/*.kotlin_module",
+            "/META-INF/*.version",
+            "/META-INF/versions/**",
+            "/kotlin/**",
+            "/kotlin-tooling-metadata.json"
+        )
     }
 }
 

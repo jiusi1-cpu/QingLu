@@ -4,6 +4,7 @@ import android.Manifest
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.RenderEffect
@@ -26,6 +27,7 @@ class MainActivity : Activity() {
 
     private val frameRates = listOf(60, 90, 120)
     private val bitrates = listOf(15, 25, 40)
+    private val resolutions = listOf(1080, 1440, 0)
     private val hevcCaps by lazy { Caps.video(Caps.HEVC) }
     private val avcCaps by lazy { Caps.video(Caps.AVC) }
     private val microphoneIndex = if (Platform.playbackCapture) 1 else 0
@@ -36,22 +38,33 @@ class MainActivity : Activity() {
     private lateinit var mark: Button
     private lateinit var quality: TextView
     private lateinit var detail: TextView
+    private lateinit var resolution: GlassSegmentedControl
     private lateinit var fps: GlassSegmentedControl
     private lateinit var bitrate: GlassSegmentedControl
     private lateinit var audio: GlassSegmentedControl
     private lateinit var overlayToggle: Switch
+    private lateinit var segments: List<GlassSegmentedControl>
+    private lateinit var pressable: List<View>
 
     private var requestedSize = 0 to 0
     private var awaitingOverlayGrant = false
     private var syncingToggle = false
-    private var visible = false
     private var resumed = false
     private var displayedTarget = ""
+    private var displayedResolution = ""
     private var summaryAnimation: ValueAnimator? = null
+    private var bloomActive = false
 
     private val main = Handler(Looper.getMainLooper())
-    private val tick = Runnable { render() }
-    private val listener = Runnable { render() }
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!resumed || RecState.s != RecState.S.RECORDING) return
+            val elapsed = RecState.elapsed().coerceAtLeast(0L)
+            renderDetail(RecState.S.RECORDING, elapsed)
+            main.postDelayed(this, 1_000L - elapsed % 1_000L)
+        }
+    }
+    private val listener = Runnable { if (resumed) render() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,10 +80,12 @@ class MainActivity : Activity() {
         mark = findViewById(R.id.monitor_highlight)
         quality = findViewById(R.id.monitor_quality)
         detail = findViewById(R.id.monitor_detail)
+        resolution = findViewById(R.id.monitor_resolution_group)
         fps = findViewById(R.id.monitor_fps_group)
         bitrate = findViewById(R.id.monitor_bitrate_group)
         audio = findViewById(R.id.monitor_audio_group)
         overlayToggle = findViewById(R.id.monitor_overlay_toggle)
+        segments = listOf(resolution, fps, bitrate, audio)
         applyGlass()
         bindSegments()
 
@@ -94,7 +109,8 @@ class MainActivity : Activity() {
         }
         val more = findViewById<View>(R.id.monitor_more)
         more.setOnClickListener { showMenu(it) }
-        for (view in listOf(record, mark, overlayToggle, more)) GlassMotion.attach(view)
+        pressable = listOf(record, mark, overlayToggle, more)
+        for (view in pressable) GlassMotion.attach(view, { resumed })
     }
 
     @Suppress("DEPRECATION")
@@ -119,25 +135,28 @@ class MainActivity : Activity() {
         for (id in intArrayOf(R.id.monitor_record_card, R.id.monitor_control_card)) {
             findViewById<View>(id).foreground = GlassRimDrawable(26f * density, density)
         }
-        if (Build.VERSION.SDK_INT >= 31) {
-            val radius = 12f * density
-            findViewById<View>(R.id.glass_record_bloom).setRenderEffect(
-                RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL)
-            )
-        }
     }
 
-    override fun onStart() {
-        super.onStart()
-        visible = true
-        RecState.listeners.add(listener)
+    private fun setBloom(active: Boolean) {
+        if (Build.VERSION.SDK_INT >= 31 && bloomActive != active) {
+            bloomActive = active
+            val radius = 12f * resources.displayMetrics.density
+            findViewById<View>(R.id.glass_record_bloom).setRenderEffect(if (active)
+                RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL)
+                else null
+            )
+        }
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
-        val caps = (if (prefs.hevc) hevcCaps else null) ?: avcCaps
-        requestedSize = Caps.size(Caps.screenSize(this), prefs.resolution, prefs.orientation, caps)
+        setBloom(true)
+        RecState.listeners.add(listener)
+        record.setMotionActive(true)
+        for (segment in segments) segment.setMotionActive(true)
+        updateRequestedSize()
+        resolution.setSelection(resolutions.indexOf(prefs.resolution))
         fps.setSelection(frameRates.indexOf(prefs.fps))
         bitrate.setSelection(bitrates.indexOf(prefs.bitrateMbps))
         audio.setSelection(if (prefs.mic) microphoneIndex else 1 - microphoneIndex)
@@ -154,20 +173,43 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
-        resumed = false
-        aurora.setMotionActive(false)
+        freezeUi()
         super.onPause()
     }
 
     override fun onStop() {
-        visible = false
+        freezeUi()
+        trimUiGraphics()
+        super.onStop()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!resumed && level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) trimUiGraphics()
+    }
+
+    private fun trimUiGraphics() {
+        setBloom(false)
+        if (::aurora.isInitialized) aurora.trimGraphics()
+        if (::record.isInitialized) record.trimGraphics()
+    }
+
+    private fun freezeUi() {
+        if (!resumed) return
+        resumed = false
         RecState.listeners.remove(listener)
         main.removeCallbacks(tick)
+        aurora.setMotionActive(false)
+        record.setMotionActive(false)
+        for (segment in segments) segment.setMotionActive(false)
+        findViewById<View>(R.id.monitor_root).cancelPendingInputEvents()
+        for (view in pressable) GlassMotion.reset(view)
         summaryAnimation?.cancel()
+        summaryAnimation = null
         quality.alpha = 1f
         quality.translationY = 0f
         quality.text = displayedTarget
-        super.onStop()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -176,14 +218,27 @@ class MainActivity : Activity() {
     }
 
     private fun bindSegments() {
+        resolution.setOptions(listOf(
+            R.string.monitor_resolution_1080, R.string.monitor_resolution_1440, R.string.monitor_resolution_native
+        ).map(::getText), false)
         fps.setOptions(listOf(R.string.monitor_fps_60, R.string.monitor_fps_90, R.string.monitor_fps_120).map(::getText), true)
         bitrate.setOptions(listOf(R.string.monitor_bitrate_15, R.string.monitor_bitrate_25, R.string.monitor_bitrate_40).map(::getText), true)
         val audioOptions = if (Platform.playbackCapture) listOf(R.string.monitor_audio_internal, R.string.monitor_audio_dual)
             else listOf(R.string.compat_audio_mic, R.string.compat_audio_mute)
         audio.setOptions(audioOptions.map(::getText), false)
+        resolution.onSelectionChanged = {
+            prefs.resolution = resolutions[it]
+            updateRequestedSize()
+            render()
+        }
         fps.onSelectionChanged = { prefs.fps = frameRates[it]; render(animateSummary = true) }
         bitrate.onSelectionChanged = { prefs.bitrateMbps = bitrates[it]; render(animateSummary = true) }
         audio.onSelectionChanged = { prefs.mic = it == microphoneIndex }
+    }
+
+    private fun updateRequestedSize() {
+        val caps = (if (prefs.hevc) hevcCaps else null) ?: avcCaps
+        requestedSize = Caps.size(Caps.screenSize(this), prefs.resolution, prefs.orientation, caps)
     }
 
     private fun recordOrStop() {
@@ -279,9 +334,7 @@ class MainActivity : Activity() {
         val state = RecState.s
         val idle = state == RecState.S.IDLE
         val canConfigure = idle && !RecState.consentInFlight
-        fps.setInteractionEnabled(canConfigure)
-        bitrate.setInteractionEnabled(canConfigure)
-        audio.setInteractionEnabled(canConfigure)
+        for (segment in segments) segment.setInteractionEnabled(canConfigure)
         synchronizeToggle()
 
         record.isEnabled = !RecState.consentInFlight && state != RecState.S.SAVING
@@ -300,7 +353,9 @@ class MainActivity : Activity() {
         renderQuality(state, animateSummary)
 
         main.removeCallbacks(tick)
-        if (visible && state == RecState.S.RECORDING) main.postDelayed(tick, 1000L)
+        if (resumed && state == RecState.S.RECORDING) {
+            main.postDelayed(tick, 1_000L - RecState.elapsed().coerceAtLeast(0L) % 1_000L)
+        }
     }
 
     private fun renderQuality(state: RecState.S, animate: Boolean) {
@@ -315,15 +370,20 @@ class MainActivity : Activity() {
             getString(R.string.monitor_mbps, number)
         }
         showSummary(getString(R.string.monitor_quality, if (codec) "HEVC" else "H.264", rate, speed), animate)
-        val resolution = getString(R.string.monitor_resolution, size.first, size.second)
+        displayedResolution = getString(R.string.monitor_resolution, size.first, size.second)
+        renderDetail(state, RecState.elapsed())
+    }
+
+    private fun renderDetail(state: RecState.S, elapsed: Long) {
         val status = when (state) {
             RecState.S.COUNTDOWN -> if (RecState.countdown > 0)
                 getString(R.string.monitor_countdown, RecState.countdown) else getString(R.string.monitor_wait)
             RecState.S.PAUSED -> getString(R.string.monitor_paused)
-            RecState.S.RECORDING, RecState.S.SAVING -> Highlights.clock(RecState.elapsed())
+            RecState.S.RECORDING, RecState.S.SAVING -> Highlights.clock(elapsed)
             RecState.S.IDLE -> null
         }
-        val line = if (status == null) resolution else getString(R.string.monitor_detail_pair, resolution, status)
+        val line = if (status == null) displayedResolution
+        else getString(R.string.monitor_detail_pair, displayedResolution, status)
         if (detail.text != line) detail.text = line
     }
 

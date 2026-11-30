@@ -3,42 +3,54 @@ package com.literec
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.Process
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
 
-/** Publishes tracks only after they have an encoded sample. All muxer calls use this monitor. */
+/** One codec producer per track. The background writer exclusively owns the MP4 muxer. */
 class SafeMuxer(
-    private val mm: MediaMuxer,
+    private val newMuxer: () -> MediaMuxer,
     private val videoRequired: Boolean,
     private val audioRequested: Boolean,
-    private val onAudioOmitted: () -> Unit
+    private val onAudioOmitted: () -> Unit,
+    private val onFailure: (String) -> Unit
 ) {
     private companion object {
         const val VIDEO = 0
         const val AUDIO = 1
+        const val AUDIO_PENDING = 0
+        const val AUDIO_OMITTED = 1
+        const val AUDIO_COMMITTED = 2
         const val AUDIO_GRACE_NS = 1_500_000_000L
         const val FIRST_SAMPLE_TIMEOUT_NS = 8_000_000_000L
-        const val MAX_PENDING_BYTES = 16 * 1024 * 1024
+        const val SYNC_REQUEST_INTERVAL_NS = 750_000_000L
+        const val MIN_VIDEO_BYTES = 1024 * 1024
+        const val MAX_VIDEO_BYTES = 4 * 1024 * 1024
+        const val AUDIO_BYTES = 128 * 1024
     }
 
-    private class Pending(val track: Int, val data: ByteArray, val pts: Long, val flags: Int)
-
+    @Volatile private var videoPool: EncodedSamplePool? = null
+    @Volatile private var audioPool: EncodedSamplePool? = null
+    private val audio = AtomicInteger(AUDIO_PENDING)
+    private val videoFormat = AtomicReference<MediaFormat>()
+    private val audioFormat = AtomicReference<MediaFormat>()
     private val primary = if (videoRequired) VIDEO else AUDIO
-    private val formats = arrayOfNulls<MediaFormat>(2)
     private val index = intArrayOf(-1, -1)
-    private val ready = BooleanArray(2)
     private val writes = LongArray(2)
     private val last = longArrayOf(-1, -1)
-    private val pending = ArrayList<Pending>()
-    private val bi = MediaCodec.BufferInfo()
-    private var pendingBytes = 0
-    private var captureStartedNs: Long? = null
-    private var firstVideoNs = 0L
-    @Volatile private var audioOmitted = false
-    val acceptsAudio: Boolean get() = audioRequested && !audioOmitted
+    private val sampleInfo = MediaCodec.BufferInfo()
     private var started = false
-    private var finished = false
     private var saved = false
+    private var audioOmissionReported = false
+    private var firstVideoNs = 0L
 
+    // Keep the prediction chain intact. Only a successfully queued keyframe ends recovery.
+    private var waitingForVideoKey = true
+    private var lastSyncRequestNs = 0L
+    @Volatile private var captureStartedNs = 0L
+    @Volatile private var closing = false
     @Volatile var failed = false
         private set
     @Volatile var error = ""
@@ -46,127 +58,204 @@ class SafeMuxer(
     @Volatile var firstPtsUs = 0L
         private set
 
-    @Synchronized fun startClock() {
+    private val writer = Thread(::runWriter, "MuxerWriterThread")
+
+    val acceptsAudio: Boolean
+        get() = audioRequested && audio.get() != AUDIO_OMITTED && !failed && !closing
+
+    @Synchronized fun startClock(videoBitrate: Int = 0) {
+        check(!closing && writer.state == Thread.State.NEW)
+        // A bitrate in bits/s divided by ten covers roughly 800 ms of compressed video.
+        val videoBytes = (videoBitrate / 10).coerceIn(MIN_VIDEO_BYTES, MAX_VIDEO_BYTES)
+        val video = if (videoRequired) EncodedSamplePool(videoBytes, 192) else null
+        val sound = if (acceptsAudio) EncodedSamplePool(AUDIO_BYTES, 128) else null
+        videoPool = video
+        audioPool = sound
         captureStartedNs = System.nanoTime()
+        writer.start()
     }
 
-    @Synchronized fun addTrack(video: Boolean, format: MediaFormat) {
-        if (finished || failed || started) return
-        val track = if (video) VIDEO else AUDIO
-        if (formats[track] == null) formats[track] = format
+    fun addTrack(video: Boolean, format: MediaFormat) {
+        if (closing || failed || (!video && !acceptsAudio)) return
+        val target = if (video) videoFormat else audioFormat
+        if (!target.compareAndSet(null, format)) return
+        // A format callback may overlap a writer failure or an audio-only omission.
+        if (closing || failed || (!video && !acceptsAudio)) target.compareAndSet(format, null)
+        else LockSupport.unpark(writer)
     }
 
-    @Synchronized fun abandonAudio(): Boolean {
-        if (!videoRequired || failed || finished || (started && index[AUDIO] >= 0)) return false
-        if (!audioOmitted && audioRequested) {
-            audioOmitted = true
-            onAudioOmitted()
+    fun abandonAudio(): Boolean {
+        if (!videoRequired || failed || closing) return false
+        if (!audioRequested) return true
+        val omitted = audio.compareAndSet(AUDIO_PENDING, AUDIO_OMITTED)
+        if (omitted) LockSupport.unpark(writer)
+        return omitted || audio.get() == AUDIO_OMITTED
+    }
+
+    /** Copies compressed data into a bounded pool. True requests a new video sync frame. */
+    fun write(video: Boolean, buf: ByteBuffer, info: MediaCodec.BufferInfo,
+              ptsUs: Long = info.presentationTimeUs): Boolean {
+        if (failed || closing || info.size <= 0 || info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+            return false
         }
-        if (!started) startIfReady(force = true)
+        if (!video) {
+            if (acceptsAudio && audioFormat.get() != null &&
+                audioPool?.offer(buf, info.offset, info.size, ptsUs, info.flags) == true) {
+                LockSupport.unpark(writer)
+            }
+            return false
+        }
+
+        val pool = videoPool ?: return false
+        if (videoFormat.get() == null) return false
+        val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+        if ((!waitingForVideoKey || key) && pool.offer(buf, info.offset, info.size, ptsUs, info.flags)) {
+            waitingForVideoKey = false
+            LockSupport.unpark(writer)
+            return false
+        }
+        waitingForVideoKey = true
+        val now = System.nanoTime()
+        if (lastSyncRequestNs != 0L && now - lastSyncRequestNs < SYNC_REQUEST_INTERVAL_NS) return false
+        lastSyncRequestNs = now
         return true
     }
 
-    @Synchronized fun poll() {
-        if (finished || failed || started) return
-        val now = System.nanoTime()
-        val begin = captureStartedNs ?: return
-        if (!ready[primary] && now - begin >= FIRST_SAMPLE_TIMEOUT_NS) {
-            reject("Encoder produced no playable first sample")
-        } else if (videoRequired && ready[VIDEO] && now - firstVideoNs >= AUDIO_GRACE_NS) {
-            startIfReady(force = true)
-        }
-    }
-
-    @Synchronized fun write(video: Boolean, buf: ByteBuffer, info: MediaCodec.BufferInfo) {
-        if (failed || finished || info.size <= 0) return
-        val track = if (video) VIDEO else AUDIO
-        if ((video && !videoRequired) || (!video && (!audioRequested || audioOmitted))) return
-        if (!started) {
-            if (formats[track] == null) return
-            if (video && !ready[VIDEO] && (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) == 0) return
-            if (info.size > MAX_PENDING_BYTES - pendingBytes) startIfReady(force = true)
-            if (failed) return
-            if (!started) {
-                if (info.size > MAX_PENDING_BYTES - pendingBytes || info.size > buf.remaining()) {
-                    reject("Encoded startup buffer exceeded its limit")
-                    return
-                }
-                val bytes = ByteArray(info.size)
-                buf.duplicate().get(bytes)
-                pending.add(Pending(track, bytes, info.presentationTimeUs, info.flags))
-                pendingBytes += bytes.size
-                if (video && !ready[VIDEO]) firstVideoNs = System.nanoTime()
-                ready[track] = true
-                startIfReady(force = false)
-                return
-            }
-        }
-        put(track, buf, info.presentationTimeUs, info.flags)
-    }
-
-    private fun startIfReady(force: Boolean) {
-        if (started || failed || !ready[primary]) return
-        val keepAudio = audioRequested && !audioOmitted && ready[AUDIO]
-        if (videoRequired && audioRequested && !keepAudio && !force && !audioOmitted) return
+    private fun runWriter() {
+        var muxer: MediaMuxer? = null
         try {
-            if (videoRequired) index[VIDEO] = mm.addTrack(checkNotNull(formats[VIDEO]))
-            if (keepAudio) index[AUDIO] = mm.addTrack(checkNotNull(formats[AUDIO]))
-            mm.start()
-            started = true
-            if (videoRequired && audioRequested && !keepAudio && !audioOmitted) {
-                audioOmitted = true
-                onAudioOmitted()
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            val output = newMuxer()
+            muxer = output
+            while (!failed) {
+                reportAudioOmission()
+                if (!started) {
+                    val waitNs = startOrWait(output)
+                    if (!started) {
+                        if (closing || failed) break
+                        if (waitNs == Long.MAX_VALUE) LockSupport.park() else LockSupport.parkNanos(waitNs)
+                        continue
+                    }
+                    reportAudioOmission()
+                }
+
+                val videos = videoPool
+                val sound = audioPool
+                val video = videos?.peek()
+                val audioSample = sound?.peek()
+                if (video == null && audioSample == null) {
+                    if (closing) break
+                    LockSupport.park()
+                } else if (video != null && (audioSample == null || video.ptsUs <= audioSample.ptsUs)) {
+                    writeSample(output, VIDEO, checkNotNull(videos), video)
+                } else {
+                    writeSample(output, AUDIO, checkNotNull(sound), checkNotNull(audioSample))
+                }
             }
-            for (p in pending) {
-                if (failed) break
-                put(p.track, ByteBuffer.wrap(p.data), p.pts, p.flags)
-            }
-        } catch (e: RuntimeException) {
+        } catch (e: Exception) {
             reject(e.message ?: e.javaClass.simpleName)
         } finally {
-            pending.clear()
-            pendingBytes = 0
+            try {
+                if (muxer != null) closeMuxer(muxer)
+            } finally {
+                detachBuffers()
+            }
         }
     }
 
-    private fun put(track: Int, buf: ByteBuffer, pts: Long, flags: Int) {
-        if (index[track] < 0 || failed) return
-        val time = maxOf(pts, last[track] + 1)
-        bi.set(buf.position(), buf.remaining(), time, flags and MediaCodec.BUFFER_FLAG_KEY_FRAME)
+    private fun startOrWait(muxer: MediaMuxer): Long {
+        val now = System.nanoTime()
+        val videoReady = videoPool?.peek() != null
+        val audioReady = audioPool?.peek() != null
+        if (!(if (videoRequired) videoReady else audioReady)) {
+            val start = captureStartedNs
+            if (start == 0L || closing) return Long.MAX_VALUE
+            val left = FIRST_SAMPLE_TIMEOUT_NS - (now - start)
+            if (left <= 0L) reject("Encoder produced no playable first sample")
+            return left
+        }
+
+        if (videoRequired && audioRequested && !audioReady && audio.get() == AUDIO_PENDING) {
+            if (firstVideoNs == 0L) firstVideoNs = now
+            val left = AUDIO_GRACE_NS - (now - firstVideoNs)
+            if (!closing && left > 0L) return left
+            audio.compareAndSet(AUDIO_PENDING, AUDIO_OMITTED)
+        }
+        val keepAudio = audioReady && audio.compareAndSet(AUDIO_PENDING, AUDIO_COMMITTED)
+        if (videoRequired) index[VIDEO] = muxer.addTrack(checkNotNull(videoFormat.get()))
+        if (keepAudio) index[AUDIO] = muxer.addTrack(checkNotNull(audioFormat.get()))
+        muxer.start()
+        started = true
+        return 0
+    }
+
+    private fun reportAudioOmission() {
+        if (audioRequested && audio.get() == AUDIO_OMITTED && !audioOmissionReported) {
+            audioOmissionReported = true
+            audioPool = null
+            audioFormat.set(null)
+            onAudioOmitted()
+        }
+    }
+
+    private fun writeSample(muxer: MediaMuxer, track: Int, pool: EncodedSamplePool, sample: EncodedSamplePool.Sample) {
         try {
-            mm.writeSampleData(index[track], buf, bi)
+            if (index[track] < 0) return
+            val time = maxOf(sample.ptsUs, last[track] + 1)
+            sampleInfo.set(sample.offset, sample.size, time, sample.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME)
+            muxer.writeSampleData(index[track], pool.buffer(sample), sampleInfo)
             if (writes[VIDEO] + writes[AUDIO] == 0L || time < firstPtsUs) firstPtsUs = time
             writes[track]++
             last[track] = time
-        } catch (e: RuntimeException) {
-            // A write failure can leave the writer in an indeterminate state.
-            reject(e.message ?: e.javaClass.simpleName)
+        } finally {
+            pool.recycle(sample)
         }
     }
 
     private fun reject(message: String) {
+        if (failed) return
         error = message
         failed = true
+        onFailure(message)
     }
 
-    /** A failed write can still leave a valid prefix. The caller validates it before publishing. */
-    @Synchronized fun finish(): Boolean {
-        if (finished) return saved
+    private fun closeMuxer(muxer: MediaMuxer) {
         try {
-            startIfReady(force = true)
             if (started) {
-                mm.stop()
-                saved = writes[primary] > 0L && index.indices.all { index[it] < 0 || writes[it] > 0L }
+                muxer.stop()
+                saved = writes[primary] > 0L && (index[VIDEO] < 0 || writes[VIDEO] > 0L) &&
+                    (index[AUDIO] < 0 || writes[AUDIO] > 0L)
             }
         } catch (e: RuntimeException) {
             reject(e.message ?: e.javaClass.simpleName)
-            saved = false
         } finally {
-            finished = true
-            pending.clear()
-            pendingBytes = 0
-            try { mm.release() } catch (_: RuntimeException) { }
+            try { muxer.release() } catch (_: RuntimeException) { }
         }
+    }
+
+    private fun detachBuffers() {
+        videoPool = null
+        audioPool = null
+        videoFormat.set(null)
+        audioFormat.set(null)
+    }
+
+    /** Called after producers stop. The output stays open until the writer releases the muxer. */
+    fun finish(): Boolean {
+        check(Thread.currentThread() !== writer)
+        synchronized(this) {
+            closing = true
+            if (writer.state == Thread.State.NEW) {
+                detachBuffers()
+                return false
+            }
+        }
+        LockSupport.unpark(writer)
+        var interrupted = false
+        while (writer.isAlive) {
+            try { writer.join() } catch (_: InterruptedException) { interrupted = true }
+        }
+        if (interrupted) Thread.currentThread().interrupt()
         return saved
     }
 }

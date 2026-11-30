@@ -39,6 +39,7 @@ class GlassRecordButton @JvmOverloads constructor(context: Context, attrs: Attri
     private var target = 0f
     private var light = 1f
     private var recordPulse = false
+    private var motionActive = false
     private var label: CharSequence = context.getString(R.string.monitor_record)
     private var shape: ValueAnimator? = null
     private val pulse = ValueAnimator.ofFloat(.62f, 1f).apply {
@@ -69,7 +70,7 @@ class GlassRecordButton @JvmOverloads constructor(context: Context, attrs: Attri
         if (destination != target) {
             target = destination
             shape?.cancel()
-            if (GlassMotion.animationsEnabled() && isShown) {
+            if (motionActive && GlassMotion.animationsEnabled() && isShown) {
                 shape = ValueAnimator.ofFloat(blend, target).apply {
                     duration = 340L
                     interpolator = GlassMotion.settle
@@ -87,6 +88,13 @@ class GlassRecordButton @JvmOverloads constructor(context: Context, attrs: Attri
         syncPulse()
     }
 
+    fun setMotionActive(active: Boolean) {
+        if (motionActive == active) return
+        motionActive = active
+        if (!active) cancelShape()
+        syncPulse()
+    }
+
     override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
 
     override fun drawableStateChanged() {
@@ -101,18 +109,30 @@ class GlassRecordButton @JvmOverloads constructor(context: Context, attrs: Attri
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (isAttachedToWindow) syncPulse()
+        if (isAttachedToWindow) {
+            if (visibility != VISIBLE) cancelShape()
+            syncPulse()
+        }
     }
 
     override fun onDetachedFromWindow() {
-        shape?.cancel()
+        cancelShape()
         pulse.cancel()
-        blend = target
+        light = 1f
         super.onDetachedFromWindow()
     }
 
+    private fun cancelShape() {
+        shape?.cancel()
+        shape = null
+        if (blend != target) {
+            blend = target
+            invalidate()
+        }
+    }
+
     private fun syncPulse() {
-        val visible = recordPulse && isAttachedToWindow && windowVisibility == VISIBLE && GlassMotion.animationsEnabled()
+        val visible = motionActive && recordPulse && isShown && windowVisibility == VISIBLE && GlassMotion.animationsEnabled()
         if (visible && !pulse.isStarted) {
             pulse.start()
         } else if (!visible && pulse.isStarted) {
@@ -124,10 +144,21 @@ class GlassRecordButton @JvmOverloads constructor(context: Context, attrs: Attri
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w <= 0 || h <= 0) return
         base = minOf(w * .37f, h * .35f)
-        val x = w / 2f
         centerY = h * .435f
+        trimGraphics()
+    }
+
+    fun trimGraphics() {
+        idlePaint.shader = null
+        activePaint.shader = null
+        rim.shader = null
+        reflection.shader = null
+        glow.shader = null
+        invalidate()
+    }
+
+    private fun prepareGraphics(x: Float) {
         idlePaint.shader = LinearGradient(x - base, centerY - base, x + base, centerY + base,
             0xFFFF2E63.toInt(), 0xFFFF7B00.toInt(), Shader.TileMode.CLAMP)
         activePaint.shader = LinearGradient(x - base * .42f, centerY - base * .42f, x + base * .42f, centerY + base * .42f,
@@ -145,6 +176,7 @@ class GlassRecordButton @JvmOverloads constructor(context: Context, attrs: Attri
         super.onDraw(canvas)
         if (base <= 0f) return
         val x = width / 2f
+        if (idlePaint.shader == null) prepareGraphics(x)
         val opacity = if (isEnabled) 1f else .55f
         val pressure = if (isPressed) 1.15f else 1f
         glow.alpha = ((200f + 55f * blend) * light * opacity * pressure).toInt().coerceAtMost(255)

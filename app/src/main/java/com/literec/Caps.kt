@@ -17,6 +17,7 @@ import kotlin.math.min
 object Caps {
     const val AVC = MediaFormat.MIMETYPE_VIDEO_AVC
     const val HEVC = MediaFormat.MIMETYPE_VIDEO_HEVC
+    class NoHardwareEncoder : IllegalStateException("No compatible hardware video encoder")
 
     class Cand(
         val codec: MediaCodecInfo,
@@ -32,15 +33,18 @@ object Caps {
 
     private val encoders by lazy {
         MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-            .filter { it.isEncoder }
-            .sortedBy { if (hardware(it)) 0 else 1 }
+            .filter { it.isEncoder && hardware(it) }
     }
 
     private fun hardware(info: MediaCodecInfo): Boolean {
         if (Build.VERSION.SDK_INT >= 29) return info.isHardwareAccelerated && !info.isSoftwareOnly
-        return !info.name.startsWith("OMX.google.", ignoreCase = true) &&
+        return (info.name.startsWith("OMX.", ignoreCase = true) || info.name.startsWith("c2.", ignoreCase = true)) &&
+            !info.name.startsWith("OMX.google.", ignoreCase = true) &&
             !info.name.startsWith("c2.android.", ignoreCase = true) &&
-            info.name.contains('.') && !info.name.contains(".sw.", ignoreCase = true)
+            !info.name.startsWith("c2.google.", ignoreCase = true) &&
+            !info.name.startsWith("OMX.ffmpeg.", ignoreCase = true) &&
+            !info.name.startsWith("OMX.PV.", ignoreCase = true) &&
+            !info.name.contains(".sw.", ignoreCase = true)
     }
 
     private fun capabilities(info: MediaCodecInfo, mime: String): MediaCodecInfo.VideoCapabilities? {
@@ -76,10 +80,12 @@ object Caps {
         size(native, shortSide, orient, v, Int.MAX_VALUE)
 
     private fun size(
-        native: Point, shortSide: Int, orient: Int, v: MediaCodecInfo.VideoCapabilities?, longSide: Int
+        native: Point, shortSide: Int, orient: Int, v: MediaCodecInfo.VideoCapabilities?, longSide: Int,
+        minimumAlignment: Int = 16
     ): Pair<Int, Int> {
         val short = min(native.x, native.y)
         val long = max(native.x, native.y)
+        if (short <= 0) return 0 to 0
         val scale = minOf(1.0, if (shortSide > 0) shortSide.toDouble() / short else 1.0, longSide.toDouble() / long)
         val sh = (short * scale + 1e-6).toInt()
         val lo = (long * scale + 1e-6).toInt()
@@ -87,8 +93,8 @@ object Caps {
         val w = if (portrait) sh else lo
         val h = if (portrait) lo else sh
         // Android reports power-of-two codec alignments. The larger alignment satisfies both.
-        val wa = max(16, v?.widthAlignment ?: 16)
-        val ha = max(16, v?.heightAlignment ?: 16)
+        val wa = max(minimumAlignment, v?.widthAlignment ?: 1)
+        val ha = max(minimumAlignment, v?.heightAlignment ?: 1)
         return (w / wa * wa) to (h / ha * ha)
     }
 
@@ -99,14 +105,18 @@ object Caps {
         val (requestedWidth, requestedHeight) = size(native, p.resolution, p.orientation, null)
         val requestedShort = min(requestedWidth, requestedHeight)
         val requestedLong = max(requestedWidth, requestedHeight)
+        val (nativeAlignedWidth, nativeAlignedHeight) =
+            size(native, p.resolution, p.orientation, null, Int.MAX_VALUE, minimumAlignment = 1)
+        val maximumShort = min(nativeAlignedWidth, nativeAlignedHeight)
+        val maximumLong = max(nativeAlignedWidth, nativeAlignedHeight)
 
         fun append(
-            mime: String, short: Int, long: Int, fps: Int, hardwareOnly: Boolean, conservative: Boolean = false
+            mime: String, short: Int, long: Int, fps: Int, conservative: Boolean = false,
+            minimumAlignment: Int = 16
         ) {
             for (codec in encoders) {
-                if (hardwareOnly != hardware(codec)) continue
                 val caps = capabilities(codec, mime) ?: continue
-                val (w, h) = size(native, short, p.orientation, caps, long)
+                val (w, h) = size(native, short, p.orientation, caps, long, minimumAlignment)
                 if (w <= 0 || h <= 0) continue
                 val supported = runCatching { caps.areSizeAndRateSupported(w, h, fps.toDouble()) }.getOrDefault(false)
                 if (!supported) continue
@@ -124,14 +134,16 @@ object Caps {
             }
         }
 
-        append(requestedMime, p.resolution, Int.MAX_VALUE, p.fps, true)
-        val rates = listOf(min(p.fps, 60), min(p.fps, 30)).distinct()
+        append(requestedMime, p.resolution, Int.MAX_VALUE, p.fps)
+        if (requestedMime != AVC) append(AVC, p.resolution, Int.MAX_VALUE, p.fps)
+        val rates = listOf(min(p.fps, 60), min(p.fps, 30), min(p.fps, 24)).distinct()
         val fallbackSizes = listOf(1080 to 1920, 720 to 1280, 480 to 854)
-        for (hardware in listOf(true, false)) {
-            for (fps in rates) {
-                for ((short, long) in fallbackSizes) {
-                    append(AVC, min(short, requestedShort), min(long, requestedLong), fps, hardware, conservative = true)
-                }
+        for (fps in rates) {
+            for ((short, long) in fallbackSizes) {
+                append(AVC, min(short, requestedShort), min(long, requestedLong), fps, conservative = true)
+                // Some legacy vendors accept the reported codec alignment but reject rounded sizes.
+                append(AVC, min(short, maximumShort), min(long, maximumLong), fps,
+                    conservative = true, minimumAlignment = 1)
             }
         }
         return out.distinctBy { listOf(it.codec.name, it.mime, it.w, it.h, it.fps, it.bitrate) }

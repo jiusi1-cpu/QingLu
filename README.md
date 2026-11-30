@@ -3,7 +3,7 @@
   <h1>QingLu</h1>
   <p><strong>A quiet screen recorder for the moments worth keeping.</strong></p>
   <p>
-    <strong>~291 KiB APK · Zero third-party dependencies · No internet permission</strong><br>
+    <strong>~271 KiB APK · Zero third-party dependencies · No internet permission</strong><br>
     <strong>Android 7.0–17 · Liquid-glass motion · Translucent floating timer</strong>
   </p>
   <p>
@@ -25,10 +25,10 @@ QingLu is a small, offline Android screen recorder for phones and tablets. Start
 ## Features
 
 - **Liquid-glass interface.** A calm aurora backdrop and compact controls in portrait and landscape.
-- **About 291 KiB in the signed Gradle build.** Native Android views and media APIs, with zero third-party runtime SDKs.
+- **About 271 KiB in the signed 1.1 build.** Native Android views and media APIs, with zero third-party runtime SDKs.
 - **Fully offline.** The app has no Internet permission, ads, analytics, or account requirement.
-- **60 / 90 / 120 FPS presets.** Choose 15, 25, or 40 Mbps from the main screen. The recorder tries the requested hardware profile and can fall back to H.264, lower resolution or lower frame rate.
-- **Floating timer.** A small edge-docked capsule shows elapsed time. Tap once to reveal Stop, then tap again within three seconds to end the recording.
+- **1080p / 1440p / Native.** New profiles default to 1080p. The main screen also offers 60, 90, and 120 FPS presets and 15, 25, and 40 Mbps. QingLu can try hardware H.264 and smaller or slower profiles when the requested encoder rejects its settings.
+- **Floating timer.** The edge-docked capsule updates once per second during recording. Tap once to reveal Stop, then tap again within three seconds to end the recording.
 - **Find highlights quickly.** Mark moments during recording and get a timestamp text file alongside your recording or in Downloads, depending on the storage provider.
 
 ## In action
@@ -51,7 +51,7 @@ With both release files in the same directory, verify the APK using `sha256sum -
 
 ## Device and permission notes
 
-- The intended range is **Android 7.0–17 (API 24–37)**. The release builds against API 36. Available resolution, bitrate and frame rates depend on the device, encoder and screen content.
+- The intended range is **Android 7.0–17 (API 24–37)**. The release builds against API 36. Available resolution, bitrate and frame rates depend on the device, encoder and screen content. [Compatibility checklist](docs/android-compatibility.md)
 - Android asks for screen-capture consent when you start. It can end the session through its own controls. Protected windows may be blank in the recording. [Android MediaProjection](https://developer.android.com/media/grow/media-projection)
 - **Device audio** needs Android 10 or later, audio permission and a source app that allows playback capture. Android 7–9 offers microphone or silent recording. [Android audio capture](https://developer.android.com/media/platform/av-capture)
 - **Floating controls** are optional and ask for permission to draw over other apps. A full-display capture can include the capsule.

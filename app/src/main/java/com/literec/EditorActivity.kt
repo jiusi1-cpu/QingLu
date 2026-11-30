@@ -75,6 +75,7 @@ class EditorActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var playBtn: Button
     private lateinit var delBtn: Button
     private var lastHsvW = 0
+    private var resumed = false
 
     private val ticker = object : Runnable {
         override fun run() { tick(); h.postDelayed(this, 40) }
@@ -116,7 +117,6 @@ class EditorActivity : Activity(), SurfaceHolder.Callback {
         wave = wd
         timeline.wave = wd
         Thread({ wd.decode(applicationContext, uri) }, "wave").start()
-        h.postDelayed(waveTick, 300)
         if (video) {
             Thread({
                 val k = Trimmer.keyframes(applicationContext, uri)
@@ -124,12 +124,11 @@ class EditorActivity : Activity(), SurfaceHolder.Callback {
                 kfsDone = true
                 runOnUiThread {
                     if (k != null) timeline.snap = { t -> Trimmer.snap(k, t) }
-                    refresh()
+                    if (resumed) refresh()
                 }
             }, "keyframes").start()
         } else kfsDone = true
         refresh()
-        h.post(ticker)
     }
 
     // ------------------------------------------------------------------ UI
@@ -569,10 +568,23 @@ class EditorActivity : Activity(), SurfaceHolder.Callback {
             .setNegativeButton(getString(R.string.editor_keep_editing), null).show()
     }
 
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        if (::timeline.isInitialized) {
+            refresh()
+            h.post(ticker)
+            h.post(waveTick)
+        }
+    }
+
     override fun onPause() {
-        super.onPause()
+        resumed = false
+        h.removeCallbacks(ticker)
+        h.removeCallbacks(waveTick)
         mp?.let { try { if (it.isPlaying) it.pause() } catch (_: Exception) { } }
         if (::playBtn.isInitialized) playBtn.text = getString(R.string.action_play)
+        super.onPause()
     }
 
     override fun onDestroy() {

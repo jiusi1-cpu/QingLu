@@ -14,6 +14,8 @@
     <string name="monitor_more">Autres actions</string>
     <string name="monitor_last_video">Lire la dernière capture</string>
     <string name="monitor_fps">Fréquence d’images</string>
+    <string name="monitor_resolution_presets">Résolution · 1080p conseillé</string>
+    <string name="monitor_resolution_native">Native</string>
     <string name="monitor_bitrate">Débit</string>
     <string name="monitor_audio">Audio</string>
     <string name="monitor_audio_internal">Interne</string>
@@ -180,4 +182,5 @@
     <string name="editor_discard_prompt">Abandonner les modifications ?</string>
     <string name="editor_discard">Abandonner</string>
     <string name="editor_keep_editing">Continuer à modifier</string>
+    <string name="rec_hardware_encoder_unavailable">Aucun encodeur vidéo matériel utilisable. Réduisez la résolution ou enregistrez uniquement le son.</string>
 </resources>

@@ -160,8 +160,10 @@ internal class Thumbs {
         generation++
         worker.queue.clear()
         main.removeCallbacksAndMessages(null)
-        cache.evictAll()
+        trim()
     }
+
+    fun trim() = cache.evictAll()
 
     fun close() {
         pause()
@@ -185,6 +187,7 @@ internal class Thumbs {
         worker.execute {
             if (generation != request || image.get() == null) return@execute
             val bmp = decode(app, uri) ?: return@execute
+            if (generation != request || image.get() == null) return@execute
             main.post {
                 val target = image.get() ?: return@post
                 if (!visible || request != generation || target.tag != key) return@post

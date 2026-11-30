@@ -14,6 +14,8 @@
     <string name="monitor_more">Другие действия</string>
     <string name="monitor_last_video">Смотреть последнюю запись</string>
     <string name="monitor_fps">Частота кадров</string>
+    <string name="monitor_resolution_presets">Разрешение · 1080p оптимально</string>
+    <string name="monitor_resolution_native">Исходное</string>
     <string name="monitor_bitrate">Битрейт</string>
     <string name="monitor_audio">Звук</string>
     <string name="monitor_audio_internal">Системный</string>
@@ -180,4 +182,5 @@
     <string name="editor_discard_prompt">Отменить изменения?</string>
     <string name="editor_discard">Отменить</string>
     <string name="editor_keep_editing">Продолжить правку</string>
+    <string name="rec_hardware_encoder_unavailable">Нет доступного аппаратного видеокодировщика. Уменьшите разрешение или запишите только звук.</string>
 </resources>

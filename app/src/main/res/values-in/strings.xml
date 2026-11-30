@@ -14,6 +14,8 @@
     <string name="monitor_more">Tindakan lainnya</string>
     <string name="monitor_last_video">Putar rekaman terakhir</string>
     <string name="monitor_fps">Laju bingkai</string>
+    <string name="monitor_resolution_presets">Resolusi · 1080p disarankan</string>
+    <string name="monitor_resolution_native">Asli</string>
     <string name="monitor_bitrate">Laju bit</string>
     <string name="monitor_audio">Audio</string>
     <string name="monitor_audio_internal">Internal</string>
@@ -180,4 +182,5 @@
     <string name="editor_discard_prompt">Buang perubahan?</string>
     <string name="editor_discard">Buang</string>
     <string name="editor_keep_editing">Lanjutkan edit</string>
+    <string name="rec_hardware_encoder_unavailable">Encoder video perangkat keras tidak tersedia. Coba resolusi lebih rendah atau rekam audio saja.</string>
 </resources>

@@ -20,12 +20,10 @@ class FloatingRecorderFace(context: Context, attrs: AttributeSet) : FrameLayout(
     private val ball = context.getDrawable(R.drawable.floating_dot_face)
     private val capsule = context.getDrawable(R.drawable.floating_timer_background)
     private var shownClockWidth = 0
-    private var pulse = 1f
 
     var expansion = 0f
         private set
-    var stopFraction = 0f
-        private set
+    private var stopVisible = false
 
     override fun onFinishInflate() {
         super.onFinishInflate()
@@ -38,7 +36,6 @@ class FloatingRecorderFace(context: Context, attrs: AttributeSet) : FrameLayout(
         clipToOutline = true
         clock.typeface = Typeface.MONOSPACE
         clock.fontFeatureSettings = "'tnum' 1"
-        clock.setShadowLayer(Ui.dp(context, 1).toFloat(), 0f, 0f, 0xAA000000.toInt())
         showTime(context.getString(R.string.floating_clock_zero))
     }
 
@@ -64,18 +61,11 @@ class FloatingRecorderFace(context: Context, attrs: AttributeSet) : FrameLayout(
         requestLayout()
     }
 
-    fun showStop(progress: Float) {
-        stopFraction = progress.coerceIn(0f, 1f)
-        stop.alpha = stopFraction
-        val scale = .74f + .26f * stopFraction
-        stop.scaleX = scale
-        stop.scaleY = scale
-        red.alpha = (1f - stopFraction) * pulse
-    }
-
-    fun setPulse(alpha: Float) {
-        pulse = alpha
-        red.alpha = (1f - stopFraction) * pulse
+    fun showStop(visible: Boolean) {
+        if (stopVisible == visible) return
+        stopVisible = visible
+        stop.alpha = if (visible) 1f else 0f
+        red.alpha = if (visible) 0f else 1f
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {

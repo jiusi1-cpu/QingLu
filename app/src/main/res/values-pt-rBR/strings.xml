@@ -14,6 +14,8 @@
     <string name="monitor_more">Mais ações</string>
     <string name="monitor_last_video">Reproduzir última gravação</string>
     <string name="monitor_fps">Taxa de quadros</string>
+    <string name="monitor_resolution_presets">Resolução · 1080p recomendado</string>
+    <string name="monitor_resolution_native">Original</string>
     <string name="monitor_bitrate">Taxa de bits</string>
     <string name="monitor_audio">Áudio</string>
     <string name="monitor_audio_internal">Interno</string>
@@ -180,4 +182,5 @@
     <string name="editor_discard_prompt">Descartar alterações?</string>
     <string name="editor_discard">Descartar</string>
     <string name="editor_keep_editing">Continuar editando</string>
+    <string name="rec_hardware_encoder_unavailable">Nenhum codificador de vídeo por hardware disponível. Reduza a resolução ou grave apenas o áudio.</string>
 </resources>

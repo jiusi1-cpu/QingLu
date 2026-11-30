@@ -14,6 +14,8 @@
     <string name="monitor_more">更多操作</string>
     <string name="monitor_last_video">播放刚保存的录制</string>
     <string name="monitor_fps">帧率</string>
+    <string name="monitor_resolution_presets">分辨率 · 推荐 1080p</string>
+    <string name="monitor_resolution_native">原画</string>
     <string name="monitor_bitrate">码率</string>
     <string name="monitor_audio">音频</string>
     <string name="monitor_audio_internal">内录</string>
@@ -180,4 +182,5 @@
     <string name="editor_discard_prompt">放弃修改？</string>
     <string name="editor_discard">放弃</string>
     <string name="editor_keep_editing">继续编辑</string>
+    <string name="rec_hardware_encoder_unavailable">当前没有可用的硬件视频编码器。请降低分辨率，或改用仅录音。</string>
 </resources>

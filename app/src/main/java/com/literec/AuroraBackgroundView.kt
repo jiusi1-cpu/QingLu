@@ -26,7 +26,6 @@ class AuroraBackgroundView @JvmOverloads constructor(
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         val matrix = Matrix()
         var radiusPx = 0f
-        lateinit var gradient: RadialGradient
     }
 
     private val stops = floatArrayOf(0f, 0.43f, 1f)
@@ -74,7 +73,7 @@ class AuroraBackgroundView @JvmOverloads constructor(
     }
 
     private fun syncDrift() {
-        val show = resumed && isAttachedToWindow && windowVisibility == VISIBLE && GlassMotion.animationsEnabled()
+        val show = resumed && isShown && windowVisibility == VISIBLE && GlassMotion.animationsEnabled()
         if (show && !drift.isStarted) {
             drift.start()
             drift.currentPlayTime = (phase * drift.duration).toLong()
@@ -85,13 +84,12 @@ class AuroraBackgroundView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w <= 0 || h <= 0) return
-        val span = maxOf(w, h)
-        for (light in lights) {
-            light.radiusPx = span * light.radius
-            light.gradient = RadialGradient(0f, 0f, light.radiusPx, light.colors, stops, Shader.TileMode.CLAMP)
-            light.paint.shader = light.gradient
-        }
+        trimGraphics()
+    }
+
+    fun trimGraphics() {
+        for (light in lights) light.paint.shader = null
+        invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -99,10 +97,14 @@ class AuroraBackgroundView @JvmOverloads constructor(
         if (width == 0 || height == 0) return
         val angle = phase * 2.0 * PI
         for (light in lights) {
+            val shader = light.paint.shader ?: RadialGradient(
+                0f, 0f, (maxOf(width, height) * light.radius).also { light.radiusPx = it },
+                light.colors, stops, Shader.TileMode.CLAMP
+            ).also { light.paint.shader = it }
             val x = width * (light.x + light.dx * sin(angle + light.phase).toFloat())
             val y = height * (light.y + light.dy * cos(angle + light.phase).toFloat())
             light.matrix.setTranslate(x, y)
-            light.gradient.setLocalMatrix(light.matrix)
+            shader.setLocalMatrix(light.matrix)
             val radius = light.radiusPx
             canvas.drawRect(x - radius, y - radius, x + radius, y + radius, light.paint)
         }

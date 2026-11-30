@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Adaptive icons receive the launcher's mask. Keep the distinct legacy round vector on API 24–25. -->
+    <item name="ic_launcher_round" type="mipmap">@mipmap/ic_launcher</item>
+</resources>

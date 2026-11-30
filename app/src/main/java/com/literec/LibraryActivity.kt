@@ -3,6 +3,7 @@ package com.literec
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.graphics.Paint
 import android.provider.OpenableColumns
@@ -189,6 +190,12 @@ class LibraryActivity : Activity() {
         thumbs.close()
         bg.shutdownNow()
         super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) thumbs.trim()
     }
 
     private fun picked(): List<Rec> = items.filter { selected.contains(it.uri.toString()) }
