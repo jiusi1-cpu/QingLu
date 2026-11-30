@@ -60,6 +60,7 @@ class Engine(
     private var surface: Surface? = null
     private var display: VirtualDisplay? = null
     @Volatile private var capture: RecordingAudio? = null
+    private var audioInputStarted = false
     private val videoDone = CountDownLatch(1)
     private val audioDone = CountDownLatch(1)
 
@@ -109,7 +110,10 @@ class Engine(
             requireActive(shouldStart)
             val input = capture
             if (input != null) {
-                try { input.start(checkNotNull(audioCodec)) } catch (e: Exception) { omitAudio(e) }
+                try {
+                    input.start(checkNotNull(audioCodec))
+                    audioInputStarted = true
+                } catch (e: Exception) { omitAudio(e) }
             }
         } catch (e: Throwable) {
             closeSession()
@@ -150,7 +154,7 @@ class Engine(
             }
         }
         if (hadDisplay) awaitDrain(videoDone, deadline, "video")
-        if (capture != null && audioCodec != null && muxer.acceptsAudio) awaitDrain(audioDone, deadline, "audio")
+        if (audioInputStarted && muxer.acceptsAudio) awaitDrain(audioDone, deadline, "audio")
         capture?.close()
         capture = null
         releaseAudioCodec()
