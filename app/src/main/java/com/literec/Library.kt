@@ -8,6 +8,7 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -18,7 +19,6 @@ import android.util.Size
 import android.widget.ImageView
 import java.lang.ref.WeakReference
 import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.Executors
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
@@ -28,10 +28,6 @@ class Rec(
 )
 
 object Library {
-    private val main = Handler(Looper.getMainLooper())
-    private val durEx = Executors.newSingleThreadExecutor()
-    private val inflight = HashSet<String>()
-
     fun load(ctx: Context, p: Prefs): List<Rec> {
         val all = ArrayList<Rec>()
         all += store(ctx, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, Folders.VIDEO_REL)
@@ -58,7 +54,7 @@ object Library {
             val args = arrayOf(if (legacy) "$abs/%" else "$rel/%", if (video) "video/%" else "audio/%")
             ctx.contentResolver.query(base, cols, filter, args, null)?.use { c ->
                 val folder = Folders.defaultFolderUri(rel)
-                while (c.moveToNext()) {
+                while (!Thread.currentThread().isInterrupted && c.moveToNext()) {
                     out.add(Rec(ContentUris.withAppendedId(base, c.getLong(0)), c.getString(1) ?: ctx.getString(R.string.library_untitled), video,
                         c.getLong(2), c.getLong(3), c.getLong(4) * 1000, rel, folder, abs))
                 }
@@ -79,7 +75,7 @@ object Library {
             val label = Folders.pretty(ctx, tree)
             val folder = Folders.treeFolderUri(tree)
             ctx.contentResolver.query(kids, cols, null, null, null)?.use { c ->
-                while (c.moveToNext()) {
+                while (!Thread.currentThread().isInterrupted && c.moveToNext()) {
                     val mime = c.getString(2) ?: continue
                     val video = mime.startsWith("video/")
                     if (!video && !mime.startsWith("audio/")) continue
@@ -91,27 +87,15 @@ object Library {
         return out
     }
 
-    /** Computes a duration in the background for providers that don't supply one. */
-    fun fillDuration(ctx: Context, r: Rec, done: () -> Unit) {
-        val key = r.uri.toString()
-        if (!inflight.add(key)) return
-        val app = ctx.applicationContext
-        durEx.execute {
-            var d = 0L
-            try {
-                val m = MediaMetadataRetriever()
-                try {
-                    m.setDataSource(app, r.uri)
-                    d = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                } finally { runCatching { m.release() } }
-            } catch (_: Exception) { }
-            r.dur = d
-            main.post {
-                inflight.remove(key)
-                done()
-            }
-        }
-    }
+    /** Called by the library's cancellable worker for providers that omit duration. */
+    fun readDuration(ctx: Context, uri: Uri): Long = try {
+        val m = MediaMetadataRetriever()
+        try {
+            m.setDataSource(ctx, uri)
+            if (Thread.currentThread().isInterrupted) 0L
+            else m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } finally { runCatching { m.release() } }
+    } catch (_: Exception) { 0L }
 
     fun delete(ctx: Context, uri: Uri): Boolean = try {
         if (uri.authority == MediaStore.AUTHORITY) ctx.contentResolver.delete(uri, null, null) > 0
@@ -136,7 +120,7 @@ object Library {
 internal class Thumbs {
     private companion object {
         const val EDGE = 192
-        const val CACHE_BYTES = 2 * 1024 * 1024
+        const val CACHE_BYTES = 768 * 1024
         const val LEGACY_FRAME_PIXELS = 1_100_000L
     }
 
@@ -150,6 +134,7 @@ internal class Thumbs {
     ).apply { allowCoreThreadTimeOut(true) }
     private var visible = false
     @Volatile private var generation = 0
+    @Volatile private var activeSignal: CancellationSignal? = null
 
     fun resume() {
         visible = true
@@ -157,13 +142,15 @@ internal class Thumbs {
 
     fun pause() {
         visible = false
-        generation++
-        worker.queue.clear()
-        main.removeCallbacksAndMessages(null)
         trim()
     }
 
-    fun trim() = cache.evictAll()
+    fun trim() {
+        generation++
+        worker.queue.clear()
+        activeSignal?.cancel()
+        cache.evictAll()
+    }
 
     fun close() {
         pause()
@@ -186,29 +173,45 @@ internal class Thumbs {
         val request = generation
         worker.execute {
             if (generation != request || image.get() == null) return@execute
-            val bmp = decode(app, uri) ?: return@execute
-            if (generation != request || image.get() == null) return@execute
+            val signal = CancellationSignal()
+            activeSignal = signal
+            val bmp = try {
+                if (generation != request) return@execute
+                decode(app, uri, signal) ?: return@execute
+            } finally { activeSignal = null }
+            if (generation != request || image.get() == null) {
+                bmp.recycle()
+                return@execute
+            }
             main.post {
-                val target = image.get() ?: return@post
-                if (!visible || request != generation || target.tag != key) return@post
+                val target = image.get()
+                if (!visible || request != generation || target?.tag != key) {
+                    bmp.recycle()
+                    return@post
+                }
                 cache.put(key, bmp)
                 target.setImageBitmap(bmp)
             }
         }
     }
 
-    private fun decode(ctx: Context, uri: Uri): Bitmap? {
+    private fun decode(ctx: Context, uri: Uri, signal: CancellationSignal): Bitmap? {
         if (Build.VERSION.SDK_INT >= 29) {
             try {
-                return fit(ctx.contentResolver.loadThumbnail(uri, Size(EDGE, EDGE), null))
+                return fit(ctx.contentResolver.loadThumbnail(uri, Size(EDGE, EDGE), signal))
             } catch (_: Exception) { }
         }
+        if (signal.isCanceled) return null
         if (Build.VERSION.SDK_INT < 27) mediaStorePreview(ctx, uri)?.let { return fit(it) }
         val m = MediaMetadataRetriever()
         return try {
             m.setDataSource(ctx, uri)
-            if (Build.VERSION.SDK_INT >= 27) {
-                m.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, EDGE, EDGE)
+            if (signal.isCanceled) return null
+            if (Build.VERSION.SDK_INT >= 30) {
+                val params = MediaMetadataRetriever.BitmapParams().apply { preferredConfig = Bitmap.Config.RGB_565 }
+                m.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, EDGE, EDGE, params)?.let(::fit)
+            } else if (Build.VERSION.SDK_INT >= 27) {
+                m.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, EDGE, EDGE)?.let(::fit)
             } else {
                 val w = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: return null
                 val h = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: return null
@@ -240,11 +243,15 @@ internal class Thumbs {
 
     private fun fit(bitmap: Bitmap): Bitmap {
         val longest = maxOf(bitmap.width, bitmap.height)
-        if (longest <= EDGE) return bitmap
-        val scale = EDGE.toFloat() / longest
-        val scaled = Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1),
-            (bitmap.height * scale).toInt().coerceAtLeast(1), true)
+        val scaled = if (longest <= EDGE) bitmap else {
+            val scale = EDGE.toFloat() / longest
+            Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1), true)
+        }
         if (scaled !== bitmap) bitmap.recycle()
-        return scaled
+        if (scaled.config == Bitmap.Config.RGB_565) return scaled
+        val compact = scaled.copy(Bitmap.Config.RGB_565, false) ?: return scaled
+        if (compact !== scaled) scaled.recycle()
+        return compact
     }
 }

@@ -8,6 +8,8 @@ import android.content.Intent
 import android.graphics.Paint
 import android.provider.OpenableColumns
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -22,6 +24,7 @@ import android.widget.TextView
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 class LibraryActivity : Activity() {
     private lateinit var prefs: Prefs
@@ -37,7 +40,18 @@ class LibraryActivity : Activity() {
     private val selected = LinkedHashSet<String>()
     private val adapter = Adapter()
     private val bg = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private val durations = DurationJobs { main.post(it) }
     private val thumbs = Thumbs()
+    private var visible = false
+    private var loadGeneration = 0
+    private var pendingLoad: Future<*>? = null
+    private var recording = false
+    private val recordingChanged = Runnable {
+        val next = RecState.s != RecState.S.IDLE
+        if (next && !recording) trimPreviews()
+        recording = next
+    }
     private val sortNames = intArrayOf(R.string.library_sort_date, R.string.library_sort_size, R.string.library_sort_length)
     private val RC_BROWSE = 61
 
@@ -80,6 +94,7 @@ class LibraryActivity : Activity() {
             divider = null
             adapter = this@LibraryActivity.adapter
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            setRecyclerListener(::clearThumbnail)
         }
         empty = Ui.text(this, getString(R.string.library_empty), 18f, secondary = true).apply { gravity = Gravity.CENTER; visibility = View.GONE }
         val frame = FrameLayout(this)
@@ -117,6 +132,9 @@ class LibraryActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        visible = true
+        recording = RecState.s != RecState.S.IDLE
+        RecState.listeners.add(recordingChanged)
         thumbs.resume()
     }
 
@@ -162,10 +180,15 @@ class LibraryActivity : Activity() {
     }
 
     private fun reload() {
-        bg.execute {
+        if (!visible) return
+        durations.cancelPending()
+        pendingLoad?.cancel(true)
+        val request = ++loadGeneration
+        pendingLoad = bg.submit {
             val l = sorted(Library.load(applicationContext, prefs))
             runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
+                if (!visible || request != loadGeneration || isDestroyed) return@runOnUiThread
+                pendingLoad = null
                 items = l
                 val keys = l.map { it.uri.toString() }.toSet()
                 selected.retainAll(keys)
@@ -177,16 +200,21 @@ class LibraryActivity : Activity() {
     }
 
     override fun onStop() {
+        visible = false
+        loadGeneration++
+        pendingLoad?.cancel(true)
+        pendingLoad = null
+        durations.cancelPending()
+        RecState.listeners.remove(recordingChanged)
         thumbs.pause()
         for (i in 0 until list.childCount) {
-            val image = (list.getChildAt(i).tag as? Holder)?.thumb ?: continue
-            image.tag = null
-            image.setImageDrawable(null)
+            clearThumbnail(list.getChildAt(i))
         }
         super.onStop()
     }
 
     override fun onDestroy() {
+        durations.close()
         thumbs.close()
         bg.shutdownNow()
         super.onDestroy()
@@ -195,7 +223,18 @@ class LibraryActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) thumbs.trim()
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) trimPreviews()
+    }
+
+    private fun trimPreviews() {
+        thumbs.trim()
+        durations.cancelPending()
+    }
+
+    private fun clearThumbnail(view: View) {
+        val image = (view.tag as? Holder)?.thumb ?: return
+        image.tag = null
+        image.setImageDrawable(null)
     }
 
     private fun picked(): List<Rec> = items.filter { selected.contains(it.uri.toString()) }
@@ -290,7 +329,13 @@ class LibraryActivity : Activity() {
                 thumb.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 12), Ui.dp(ctx, 16), Ui.dp(ctx, 12))
                 thumb.setImageResource(R.drawable.ic_audio)
             }
-            if (r.dur < 0) Library.fillDuration(ctx, r) { if (!isDestroyed) adapter.notifyDataSetChanged() }
+            if (r.dur < 0 && visible) {
+                val app = ctx.applicationContext
+                durations.submit(r.uri.toString(), { Library.readDuration(app, r.uri) }) { duration ->
+                    r.dur = duration
+                    adapter.notifyDataSetChanged()
+                }
+            }
         }
     }
 

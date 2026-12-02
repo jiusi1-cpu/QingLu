@@ -3,7 +3,7 @@ package com.literec
 import java.nio.ByteBuffer
 
 /** A single-producer/single-consumer queue backed by a fixed arena and reusable descriptors. */
-internal class EncodedSamplePool(private val capacity: Int, slots: Int) {
+internal class EncodedSamplePool(private val capacity: Int, slots: Int, private val stats: RecordingPerf.Track? = null) {
     internal class Sample {
         var offset = 0
         var size = 0
@@ -24,16 +24,30 @@ internal class EncodedSamplePool(private val capacity: Int, slots: Int) {
     private var emptyBase = 0L
 
     fun offer(source: ByteBuffer, offset: Int, size: Int, ptsUs: Long, flags: Int): Boolean {
-        if (size <= 0 || size > capacity || offset < 0 || size > source.capacity() - offset) return false
+        if (size <= 0 || offset < 0 || size > source.capacity() - offset) {
+            if (stats != null) stats.poolInvalidDrops++
+            return false
+        }
+        if (size > capacity) {
+            if (stats != null) stats.poolByteDrops++
+            return false
+        }
         val sequence = written
         val tail = read
-        if (sequence - tail >= samples.size) return false
+        if (sequence - tail >= samples.size) {
+            if (stats != null) stats.poolSlotDrops++
+            return false
+        }
 
         val position = (writeBytes % capacity).toInt()
         val start = if (size > capacity - position) writeBytes + capacity - position else writeBytes
         val end = start + size
         if (sequence == tail) emptyBase = start
-        if (end - maxOf(recycledBytes, emptyBase) > capacity) return false
+        val usedBytes = end - maxOf(recycledBytes, emptyBase)
+        if (usedBytes > capacity) {
+            if (stats != null) stats.poolByteDrops++
+            return false
+        }
 
         val sample = samples[(sequence % samples.size).toInt()]
         sample.offset = (start % capacity).toInt()
@@ -48,6 +62,7 @@ internal class EncodedSamplePool(private val capacity: Int, slots: Int) {
         input.put(source)
         writeBytes = end
         written = sequence + 1
+        stats?.queued(sequence - tail + 1, usedBytes)
         return true
     }
 

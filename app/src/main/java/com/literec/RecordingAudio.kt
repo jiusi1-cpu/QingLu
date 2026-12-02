@@ -176,10 +176,11 @@ internal class RecordingAudio(
                         return
                     }
                     val frames = count / frameBytes
+                    if (frames == 0) continue
                     val end = nowUs()
                     val mappedStart = timestamps.fileTime(minOf(begin, end - micros(frames.toLong())))
                     val mappedEnd = timestamps.fileTime(end)
-                    if (frames == 0 || mappedStart < 0 || mappedEnd < 0) continue
+                    if (mappedStart < 0 || mappedEnd < 0) continue
                     val offset = end - mappedEnd
                     if (timelineOffset != offset) {
                         val nominalStart = mappedEnd - micros(frames.toLong())
@@ -301,7 +302,7 @@ internal class RecordingAudio(
         }
     }
 
-    private class MicQueue {
+    internal class MicQueue {
         private val data = ShortArray(CHUNK * 4)
         private var read = 0
         private var size = 0
@@ -317,14 +318,17 @@ internal class RecordingAudio(
             size += count
         }
 
-        @Synchronized fun take(destination: ShortArray, requested: Int) {
-            val count = minOf(requested, size)
-            val first = minOf(count, data.size - read)
-            System.arraycopy(data, read, destination, 0, first)
-            System.arraycopy(data, 0, destination, first, count - first)
+        fun take(destination: ShortArray, requested: Int) {
+            val count = synchronized(this) {
+                val available = minOf(requested, size)
+                val first = minOf(available, data.size - read)
+                System.arraycopy(data, read, destination, 0, first)
+                System.arraycopy(data, 0, destination, first, available - first)
+                read = (read + available) % data.size
+                size -= available
+                available
+            }
             java.util.Arrays.fill(destination, count, requested, 0.toShort())
-            read = (read + count) % data.size
-            size -= count
         }
     }
 }

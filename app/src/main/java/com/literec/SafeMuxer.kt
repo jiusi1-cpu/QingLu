@@ -10,11 +10,13 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.LockSupport
 
 /** One codec producer per track. The background writer exclusively owns the MP4 muxer. */
-class SafeMuxer(
+class SafeMuxer internal constructor(
     private val newMuxer: () -> MediaMuxer,
     private val videoRequired: Boolean,
     private val audioRequested: Boolean,
     private val onAudioOmitted: () -> Unit,
+    private val onFirstPrimarySample: () -> Unit = {},
+    private val perf: RecordingPerf? = null,
     private val onFailure: (String) -> Unit
 ) {
     private companion object {
@@ -67,8 +69,8 @@ class SafeMuxer(
         check(!closing && writer.state == Thread.State.NEW)
         // A bitrate in bits/s divided by ten covers roughly 800 ms of compressed video.
         val videoBytes = (videoBitrate / 10).coerceIn(MIN_VIDEO_BYTES, MAX_VIDEO_BYTES)
-        val video = if (videoRequired) EncodedSamplePool(videoBytes, 192) else null
-        val sound = if (acceptsAudio) EncodedSamplePool(AUDIO_BYTES, 128) else null
+        val video = if (videoRequired) EncodedSamplePool(videoBytes, 192, perf?.video) else null
+        val sound = if (acceptsAudio) EncodedSamplePool(AUDIO_BYTES, 128, perf?.audio) else null
         videoPool = video
         audioPool = sound
         captureStartedNs = System.nanoTime()
@@ -95,21 +97,30 @@ class SafeMuxer(
     /** Copies compressed data into a bounded pool. True requests a new video sync frame. */
     fun write(video: Boolean, buf: ByteBuffer, info: MediaCodec.BufferInfo,
               ptsUs: Long = info.presentationTimeUs): Boolean {
+        val stats = if (video) perf?.video else perf?.audio
         if (failed || closing || info.size <= 0 || info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+            if (stats != null) stats.unavailableDrops++
             return false
         }
         if (!video) {
-            if (acceptsAudio && audioFormat.get() != null &&
-                audioPool?.offer(buf, info.offset, info.size, ptsUs, info.flags) == true) {
+            val pool = audioPool
+            if (!acceptsAudio || audioFormat.get() == null || pool == null) {
+                if (stats != null) stats.unavailableDrops++
+            } else if (pool.offer(buf, info.offset, info.size, ptsUs, info.flags)) {
                 LockSupport.unpark(writer)
             }
             return false
         }
 
-        val pool = videoPool ?: return false
-        if (videoFormat.get() == null) return false
+        val pool = videoPool
+        if (pool == null || videoFormat.get() == null) {
+            if (stats != null) stats.unavailableDrops++
+            return false
+        }
         val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
-        if ((!waitingForVideoKey || key) && pool.offer(buf, info.offset, info.size, ptsUs, info.flags)) {
+        if (waitingForVideoKey && !key) {
+            if (stats != null) stats.waitingKeyDrops++
+        } else if (pool.offer(buf, info.offset, info.size, ptsUs, info.flags)) {
             waitingForVideoKey = false
             LockSupport.unpark(writer)
             return false
@@ -203,10 +214,20 @@ class SafeMuxer(
             if (index[track] < 0) return
             val time = maxOf(sample.ptsUs, last[track] + 1)
             sampleInfo.set(sample.offset, sample.size, time, sample.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME)
-            muxer.writeSampleData(index[track], pool.buffer(sample), sampleInfo)
+            val bytes = pool.buffer(sample)
+            val stats = if (track == VIDEO) perf?.video else perf?.audio
+            val startNs = if (stats != null) System.nanoTime() else 0L
+            try {
+                muxer.writeSampleData(index[track], bytes, sampleInfo)
+            } finally {
+                if (stats != null) stats.maxWriteNs = maxOf(stats.maxWriteNs, System.nanoTime() - startNs)
+            }
+            val firstPrimarySample = track == primary && writes[track] == 0L
             if (writes[VIDEO] + writes[AUDIO] == 0L || time < firstPtsUs) firstPtsUs = time
             writes[track]++
+            if (stats != null) stats.writtenSamples++
             last[track] = time
+            if (firstPrimarySample) onFirstPrimarySample()
         } finally {
             pool.recycle(sample)
         }
@@ -220,9 +241,11 @@ class SafeMuxer(
     }
 
     private fun closeMuxer(muxer: MediaMuxer) {
+        perf?.mark(RecordingPerf.Phase.MUXER_CLOSE_START)
         try {
             if (started) {
                 muxer.stop()
+                perf?.mark(RecordingPerf.Phase.MUXER_STOP)
                 saved = writes[primary] > 0L && (index[VIDEO] < 0 || writes[VIDEO] > 0L) &&
                     (index[AUDIO] < 0 || writes[AUDIO] > 0L)
             }
@@ -230,6 +253,7 @@ class SafeMuxer(
             reject(e.message ?: e.javaClass.simpleName)
         } finally {
             try { muxer.release() } catch (_: RuntimeException) { }
+            perf?.mark(RecordingPerf.Phase.MUXER_RELEASE)
         }
     }
 

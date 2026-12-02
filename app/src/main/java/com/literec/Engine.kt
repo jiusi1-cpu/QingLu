@@ -21,11 +21,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 /** One capture session, with independent codec callback threads and a single MP4 writer. */
-class Engine(
+class Engine internal constructor(
     private val cfg: Cfg,
     private val projection: MediaProjection?,
     private val out: Output,
     private val onAudioOmitted: () -> Unit,
+    private val onFirstPrimarySample: () -> Unit,
+    private val perf: RecordingPerf?,
     private val onError: (String) -> Unit
 ) {
     class Cfg(
@@ -76,7 +78,7 @@ class Engine(
         muxer = SafeMuxer(out::newMuxer, cfg.screen, hasAudio, {
             capture?.disable()
             onAudioOmitted()
-        }) {
+        }, onFirstPrimarySample, perf) {
             fail("Couldn't write to the file ($it)")
         }
         try {
@@ -165,6 +167,7 @@ class Engine(
         videoThread = null
         try { surface?.release() } catch (_: RuntimeException) { }
         surface = null
+        perf?.mark(RecordingPerf.Phase.PRODUCERS_CLOSED)
         return muxer.finish()
     }
 
@@ -312,6 +315,7 @@ class Engine(
         private val done: CountDownLatch,
         private val input: RecordingAudio? = null
     ) : MediaCodec.Callback() {
+        private val stats = if (video) perf?.video else perf?.audio
         private var skewUs = Long.MIN_VALUE
         private var keyFromResumeUs = 0L
         private fun active(codec: MediaCodec) = codec === (if (video) videoCodec else audioCodec)
@@ -333,9 +337,12 @@ class Engine(
             }
             val state = pauseState
             val pts = adjust(raw - skewUs, state)
-            if (pts < 0 || state.resumedUs == keyFromResumeUs) return pts
-            if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) == 0) return -1L
-            keyFromResumeUs = state.resumedUs
+            if (pts < 0) return pts
+            if (state.resumedUs != keyFromResumeUs) {
+                if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) == 0) return -1L
+                keyFromResumeUs = state.resumedUs
+            }
+            stats?.observeVideoPts(pts, state.resumedUs, checkNotNull(chosen).fps)
             return pts
         }
 
@@ -346,11 +353,12 @@ class Engine(
                 var requestKey = false
                 try {
                     if (info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                        if (stats != null) stats.codecSamples++
                         val pts = timestamp(info)
                         if (pts >= 0) {
                             val bytes = checkNotNull(codec.getOutputBuffer(index))
                             requestKey = muxer.write(video, bytes, info, pts)
-                        }
+                        } else if (stats != null) stats.timelineFiltered++
                     }
                 } finally {
                     codec.releaseOutputBuffer(index, false)
@@ -359,7 +367,10 @@ class Engine(
             } catch (e: RuntimeException) {
                 codecFailed(e.message ?: e.javaClass.simpleName)
             } finally {
-                if (eos) done.countDown()
+                if (eos) {
+                    perf?.mark(if (video) RecordingPerf.Phase.VIDEO_EOS else RecordingPerf.Phase.AUDIO_EOS)
+                    done.countDown()
+                }
             }
         }
 

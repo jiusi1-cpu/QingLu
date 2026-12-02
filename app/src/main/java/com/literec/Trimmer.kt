@@ -33,7 +33,9 @@ class WaveData(val peaks: ByteArray) {
         val ex = MediaExtractor()
         var codec: MediaCodec? = null
         try {
+            if (cancel) return
             ex.setDataSource(ctx, uri, null)
+            if (cancel) return
             var ti = -1
             for (i in 0 until ex.trackCount) {
                 if ((ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: "").startsWith("audio/")) { ti = i; break }
@@ -59,7 +61,7 @@ class WaveData(val peaks: ByteArray) {
                     filled = b
                 }
             }
-            while (!outDone && !cancel) {
+            while (!outDone && !cancel && !Thread.currentThread().isInterrupted) {
                 if (!inDone) {
                     val i = c.dequeueInputBuffer(5000)
                     if (i >= 0) {
@@ -124,14 +126,18 @@ object Trimmer {
             }
             if (ti < 0) return null
             ex.selectTrack(ti)
-            val out = ArrayList<Long>()
-            while (true) {
+            var out = LongArray(128)
+            var count = 0
+            while (!Thread.currentThread().isInterrupted) {
                 val t = ex.sampleTime
-                if (t < 0) break
-                if ((ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) out.add(t)
+                if (t < 0) return out.copyOf(count)
+                if ((ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    if (count == out.size) out = out.copyOf(out.size * 2)
+                    out[count++] = t
+                }
                 ex.advance()
             }
-            return out.toLongArray()
+            return null
         } catch (e: Exception) {
             return null
         } finally {

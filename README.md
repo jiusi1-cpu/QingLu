@@ -3,7 +3,7 @@
   <h1>QingLu</h1>
   <p><strong>A quiet screen recorder for the moments worth keeping.</strong></p>
   <p>
-    <strong>~271 KiB APK · Zero third-party dependencies · No internet permission</strong><br>
+    <strong>~276 KiB APK · No third-party runtime SDKs · No internet permission</strong><br>
     <strong>Android 7.0–17 · Liquid-glass motion · Translucent floating timer</strong>
   </p>
   <p>
@@ -25,11 +25,13 @@ QingLu is a small, offline Android screen recorder for phones and tablets. Start
 ## Features
 
 - **Liquid-glass interface.** A calm aurora backdrop and compact controls in portrait and landscape.
-- **About 271 KiB in the signed 1.1 build.** Native Android views and media APIs, with zero third-party runtime SDKs.
+- **About 276 KiB in the signed 1.2 build.** Native Android views and media APIs, with zero third-party runtime SDKs.
 - **Fully offline.** The app has no Internet permission, ads, analytics, or account requirement.
 - **1080p / 1440p / Native.** New profiles default to 1080p. The main screen also offers 60, 90, and 120 FPS presets and 15, 25, and 40 Mbps. QingLu can try hardware H.264 and smaller or slower profiles when the requested encoder rejects its settings.
 - **Floating timer.** The edge-docked capsule updates once per second during recording. Tap once to reveal Stop, then tap again within three seconds to end the recording.
 - **Find highlights quickly.** Mark moments during recording and get a timestamp text file alongside your recording or in Downloads, depending on the storage provider.
+
+[What's new in 1.2](docs/releases/v1.2.0.md) · [Performance and memory sampling](docs/benchmark.md)
 
 ## In action
 

@@ -35,9 +35,12 @@ class Output(
     val pathLabel: String,
     fellBack: Boolean,
     private val writeSidecar: ((String, String) -> Unit)?,
+    private val keepDescriptorThroughPublish: Boolean = false,
     private val done: (Boolean) -> Published?
 ) {
     data class Published(val name: String, val uri: Uri?, val fellBack: Boolean = false)
+    internal class PublicationFailure(val recoveryLocation: String, cause: Exception) :
+        IOException("Could not publish recording. Recovery location: $recoveryLocation", cause)
 
     private var completed = false
     var uri: Uri? = null
@@ -64,24 +67,31 @@ class Output(
 
     private fun copyFrom(file: File) {
         val target = stage
-        if (target != null) {
-            file.copyTo(target, overwrite = true, bufferSize = 64 * 1024)
+        val bytes = if (target != null) {
+            target.outputStream().use { RecordingCopy.toFile(file, it) }
         } else {
             val duplicate = ParcelFileDescriptor.dup(checkNotNull(pfd).fileDescriptor)
             ParcelFileDescriptor.AutoCloseOutputStream(duplicate).use { sink ->
-                file.inputStream().use { it.copyTo(sink, 64 * 1024) }
+                RecordingCopy.toFile(file, sink)
             }
         }
+        if (bytes != file.length()) throw IOException("Staged copy is incomplete")
     }
 
     @Synchronized fun finish(ok: Boolean) {
         if (completed) return
         completed = true
-        try { pfd?.close() } catch (_: Exception) { }
-        done(ok)?.let {
-            name = it.name
-            uri = it.uri
-            fellBack = fellBack || it.fellBack
+        // A verified MediaStore recording can still be read through this FD if publication fails.
+        val closeAfterPublish = ok && keepDescriptorThroughPublish
+        if (!closeAfterPublish) runCatching { pfd?.close() }
+        try {
+            done(ok)?.let {
+                name = it.name
+                uri = it.uri
+                fellBack = fellBack || it.fellBack
+            }
+        } finally {
+            if (closeAfterPublish) runCatching { pfd?.close() }
         }
     }
 
@@ -117,10 +127,12 @@ class Output(
             } finally { runCatching { extractor.release() } }
         }
 
-        internal fun commitCopy(target: Output, stage: File) {
+        internal fun commitCopy(target: Output, stage: File, perf: RecordingPerf?) {
             try {
-                target.copyFrom(stage)
-                check(target.isPlayable()) { "Staged copy could not be read" }
+                perf.measureSave(RecordingPerf.SaveStep.COPY) { target.copyFrom(stage) }
+                perf.measureSave(RecordingPerf.SaveStep.VERIFY) {
+                    check(target.isPlayable()) { "Staged copy could not be read" }
+                }
                 target.finish(true)
             } catch (e: Exception) {
                 runCatching { target.finish(false) }
@@ -143,28 +155,33 @@ object Outputs {
         return if (s.isEmpty()) "REC_${date}_$time" else s
     }
 
-    fun create(ctx: Context, p: Prefs, video: Boolean): Output =
-        createNamed(ctx, p, video, fileName(p, video), p.tree.isNotEmpty())
+    internal fun create(ctx: Context, p: Prefs, video: Boolean, perf: RecordingPerf?): Output =
+        createNamed(ctx, p, video, fileName(p, video), p.tree.isNotEmpty(), keepOriginal = true, perf = perf)
 
     /** [useTree] = put the file in the custom folder (if one is set), otherwise in the default folders. */
-    fun createNamed(ctx: Context, p: Prefs, video: Boolean, base: String, useTree: Boolean): Output {
+    fun createNamed(ctx: Context, p: Prefs, video: Boolean, base: String, useTree: Boolean): Output =
+        createNamed(ctx, p, video, base, useTree, keepOriginal = false, perf = null)
+
+    private fun createNamed(ctx: Context, p: Prefs, video: Boolean, base: String, useTree: Boolean,
+                            keepOriginal: Boolean, perf: RecordingPerf?): Output {
         val safeBase = base.map { ch ->
             if (ch < ' ' || ch in "\\/:*?\"<>|") '_' else ch
         }.joinToString("").trim().trim('.').take(80).ifBlank { "REC_" + System.currentTimeMillis() }
         var fell = false
         if (useTree && p.tree.isNotEmpty()) {
             try {
-                return inTree(ctx, Uri.parse(p.tree), safeBase, video)
+                return inTree(ctx, Uri.parse(p.tree), safeBase, video, keepOriginal, perf)
             } catch (e: Exception) {
                 fell = true
             }
         }
-        return if (Build.VERSION.SDK_INT >= 29) inStore(ctx, safeBase, video, fell)
-        else inPublicFolder(ctx, safeBase, video, fell)
+        return if (Build.VERSION.SDK_INT >= 29) inStore(ctx, safeBase, video, fell, keepOriginal, perf)
+        else inPublicFolder(ctx, safeBase, video, fell, keepOriginal, perf)
     }
 
     @Suppress("DEPRECATION")
-    private fun inPublicFolder(ctx: Context, base: String, video: Boolean, fell: Boolean): Output {
+    private fun inPublicFolder(ctx: Context, base: String, video: Boolean, fell: Boolean,
+                               keepOriginal: Boolean = false, perf: RecordingPerf?): Output {
         if (!Platform.granted(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
             throw IOException(ctx.getString(R.string.compat_storage_required))
         }
@@ -180,14 +197,30 @@ object Outputs {
             catch (e: Exception) { file.delete(); throw e }
         } else null
         return Output(null, stage, "$base.$ext", video, dir.absolutePath, fell, writeSidecar) { ok ->
-            try {
-                if (ok) {
-                    val file = publishLegacy(stage, dir, base, ext)
-                    val mime = if (video) "video/mp4" else "audio/mp4"
-                    Output.Published(file.name, scanLegacy(ctx, file, mime))
-                } else null
-            } finally { stage.delete() }
+            completeStagedOutput(stage, ok, keepOriginal) {
+                val file = perf.measureSave(RecordingPerf.SaveStep.PUBLISH) { publishLegacy(stage, dir, base, ext) }
+                val mime = if (video) "video/mp4" else "audio/mp4"
+                val indexed = perf.measureSave(RecordingPerf.SaveStep.SCAN) { scanLegacy(ctx, file, mime) }
+                Output.Published(file.name, indexed)
+            }
         }
+    }
+
+    internal inline fun completeStagedOutput(stage: File, ok: Boolean, keepOriginal: Boolean,
+                                             publish: () -> Output.Published): Output.Published? {
+        if (!ok) {
+            stage.delete()
+            return null
+        }
+        val result = try {
+            publish()
+        } catch (e: Exception) {
+            if (keepOriginal) throw Output.PublicationFailure(stage.absolutePath, e)
+            stage.delete()
+            throw e
+        }
+        runCatching { stage.delete() }
+        return result
     }
 
     private fun publishLegacy(stage: File, dir: File, base: String, ext: String): File {
@@ -217,7 +250,8 @@ object Outputs {
     }
 
     @android.annotation.TargetApi(29)
-    private fun inStore(ctx: Context, base: String, video: Boolean, fell: Boolean): Output {
+    private fun inStore(ctx: Context, base: String, video: Boolean, fell: Boolean,
+                        keepOriginal: Boolean = false, perf: RecordingPerf?): Output {
         val res = ctx.contentResolver
         val rel = if (video) Folders.VIDEO_REL else Folders.AUDIO_REL
         val ext = if (video) "mp4" else "m4a"
@@ -240,11 +274,20 @@ object Outputs {
         val sidecar: ((String, String) -> Unit)? = if (video) { savedName, text ->
             writeStoreSidecar(res, siblingName(savedName), text)
         } else null
-        return Output(pfd, null, name, video, rel, fell, sidecar) { ok ->
+        return Output(pfd, null, name, video, rel, fell, sidecar, keepOriginal) { ok ->
             if (ok) {
-                try { publish(res, uri) } catch (e: Exception) {
-                    runCatching { res.delete(uri, null, null) }
-                    throw e
+                try {
+                    perf.measureSave(RecordingPerf.SaveStep.PUBLISH) { publish(res, uri) }
+                } catch (e: Exception) {
+                    if (!isPublished(res, uri)) {
+                        if (keepOriginal) {
+                            throw perf.measureSave(RecordingPerf.SaveStep.RECOVERY) {
+                                retainStoreSource(ctx, pfd, uri, ext, e)
+                            }
+                        }
+                        runCatching { res.delete(uri, null, null) }
+                        throw e
+                    }
                 }
                 Output.Published(displayName(res, uri, name), uri)
             } else {
@@ -252,6 +295,35 @@ object Outputs {
                 null
             }
         }
+    }
+
+    @android.annotation.TargetApi(29)
+    private fun isPublished(res: ContentResolver, uri: Uri): Boolean = runCatching {
+        res.query(uri, arrayOf(MediaStore.MediaColumns.IS_PENDING), null, null, null)?.use {
+            it.moveToFirst() && !it.isNull(0) && it.getInt(0) == 0
+        } == true
+    }.getOrDefault(false)
+
+    private fun retainStoreSource(ctx: Context, pfd: ParcelFileDescriptor, uri: Uri, ext: String,
+                                  publishFailure: Exception): Output.PublicationFailure {
+        val backup = runCatching {
+            val file = File.createTempFile("recording-recovery-", ".$ext", ctx.noBackupFilesDir)
+            try {
+                val expected = pfd.statSize
+                val duplicate = ParcelFileDescriptor.dup(pfd.fileDescriptor)
+                val bytes = ParcelFileDescriptor.AutoCloseInputStream(duplicate).use { source ->
+                    file.outputStream().use { sink -> RecordingCopy.betweenChannels(source.channel, sink.channel) }
+                }
+                if (bytes <= 0 || (expected >= 0L && bytes != expected) || file.length() != bytes) {
+                    throw IOException("Recovery copy is incomplete")
+                }
+                file
+            } catch (e: Exception) {
+                runCatching { file.delete() }
+                throw e
+            }
+        }.onFailure { if (it !== publishFailure) publishFailure.addSuppressed(it) }.getOrNull()
+        return Output.PublicationFailure(backup?.absolutePath ?: uri.toString(), publishFailure)
     }
 
     private fun displayName(res: ContentResolver, uri: Uri, fallback: String): String = try {
@@ -304,14 +376,16 @@ object Outputs {
         stream.bufferedWriter(Charsets.UTF_8).use { it.write(text) }
     }
 
-    private fun inTree(ctx: Context, tree: Uri, base: String, video: Boolean): Output {
+    private fun inTree(ctx: Context, tree: Uri, base: String, video: Boolean, keepOriginal: Boolean,
+                       perf: RecordingPerf?): Output {
         val res = ctx.contentResolver
         val ext = if (video) "mp4" else "m4a"
         val mime = if (video) "video/mp4" else "audio/mp4"
         val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         val label = Folders.pretty(ctx, tree)
         val name = "$base.$ext"
-        val stage = File.createTempFile("recording_", ".part", ctx.cacheDir)
+        val stageDir = if (keepOriginal) ctx.noBackupFilesDir else ctx.cacheDir
+        val stage = File.createTempFile("recording_", ".part", stageDir)
         var fallback: Output? = null
         val sidecar: ((String, String) -> Unit)? = if (video) { savedName, text ->
             val target = fallback
@@ -319,39 +393,74 @@ object Outputs {
             else writeTreeSidecar(res, parent, siblingName(savedName), text)
         } else null
         return Output(null, stage, name, video, label, false, sidecar) { ok ->
-            try {
-                if (ok) {
+            completeStagedOutput(stage, ok, keepOriginal) {
+                try {
+                    val doc = publishTree(ctx, stage, parent, mime, name, ext, video, keepOriginal, perf)
+                    Output.Published(displayName(res, doc, name), doc)
+                } catch (e: TreePublicationUncertain) {
+                    throw e
+                } catch (e: Exception) {
                     try {
-                        val doc = publishTree(ctx, stage, parent, mime, name, ext, video)
-                        Output.Published(displayName(res, doc, name), doc)
-                    } catch (e: Exception) {
-                        val target = if (Build.VERSION.SDK_INT >= 29) inStore(ctx, base, video, true)
-                            else inPublicFolder(ctx, base, video, true)
-                        Output.commitCopy(target, stage)
+                        val target = if (Build.VERSION.SDK_INT >= 29) inStore(ctx, base, video, true, perf = perf)
+                            else inPublicFolder(ctx, base, video, true, perf = perf)
+                        Output.commitCopy(target, stage, perf)
                         fallback = target
                         Output.Published(target.name, target.uri, fellBack = true)
+                    } catch (fallbackFailure: Exception) {
+                        if (fallbackFailure !== e) fallbackFailure.addSuppressed(e)
+                        throw fallbackFailure
                     }
-                } else null
-            } finally { stage.delete() }
+                }
+            }
         }
     }
 
+    private class TreePublicationUncertain(cause: Exception) : IOException("Document rename result is unknown", cause)
+
     private fun publishTree(
-        ctx: Context, stage: File, parent: Uri, mime: String, name: String, ext: String, video: Boolean
+        ctx: Context, stage: File, parent: Uri, mime: String, name: String, ext: String, video: Boolean,
+        keepOriginal: Boolean, perf: RecordingPerf?
     ): Uri {
         val res = ctx.contentResolver
         val pendingName = ".literec-${UUID.randomUUID()}.$ext"
         val doc = DocumentsContract.createDocument(res, parent, mime, pendingName)
             ?: throw IOException("Could not create temporary document")
+        var renameAttempted = false
         try {
-            val stream = res.openOutputStream(doc, "wt") ?: throw IOException("Could not open temporary document")
-            stream.use { sink -> stage.inputStream().use { it.copyTo(sink, 64 * 1024) } }
-            if (!Output.isPlayable(ctx, doc, video)) throw IOException("Temporary document could not be read")
-            return DocumentsContract.renameDocument(res, doc, name)
-                ?: throw IOException("Could not name the completed recording")
+            perf.measureSave(RecordingPerf.SaveStep.COPY) { copyToDocument(res, doc, stage) }
+            perf.measureSave(RecordingPerf.SaveStep.VERIFY) {
+                if (!Output.isPlayable(ctx, doc, video)) throw IOException("Temporary document could not be read")
+            }
+            renameAttempted = true
+            return perf.measureSave(RecordingPerf.SaveStep.PUBLISH) {
+                DocumentsContract.renameDocument(res, doc, name)
+                    ?: throw IOException("Could not name the completed recording")
+            }
         } catch (e: Exception) {
+            if (keepOriginal && renameAttempted) {
+                val current = displayName(res, doc, "")
+                if (current == name) return doc
+                if (current != pendingName) throw TreePublicationUncertain(e)
+            }
             runCatching { DocumentsContract.deleteDocument(res, doc) }
             throw e
         }
+    }
+
+    private fun copyToDocument(res: ContentResolver, doc: Uri, source: File) {
+        val descriptor = runCatching { res.openFileDescriptor(doc, "rw") }.getOrNull()
+        val bytes = descriptor?.let {
+            ParcelFileDescriptor.AutoCloseOutputStream(it).use { sink ->
+                val seekable = runCatching {
+                    sink.channel.position(0)
+                    sink.channel.truncate(0)
+                }.isSuccess
+                if (seekable) RecordingCopy.toFile(source, sink) else null
+            }
+        } ?: run {
+            val stream = res.openOutputStream(doc, "wt") ?: throw IOException("Could not open temporary document")
+            stream.use { sink -> source.inputStream().use { it.copyTo(sink, RecordingCopy.BUFFER_SIZE) } }
+        }
+        if (bytes != source.length()) throw IOException("Temporary document is incomplete")
     }
 }

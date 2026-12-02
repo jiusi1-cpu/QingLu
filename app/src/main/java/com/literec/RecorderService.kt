@@ -63,8 +63,19 @@ class RecorderService : Service() {
     private var lastStartId = 0
     private var destroyed = false
     private val highlightTimes = ArrayList<Long>()
-    // The latch both wakes the countdown and identifies the current start for callbacks.
-    private var activeStart: CountDownLatch? = null
+    internal class CaptureStart(val perf: RecordingPerf?) {
+        val wake = CountDownLatch(1)
+        var firstPrimarySample = false
+        private var announced = false
+
+        fun claimRecording(): Boolean {
+            if (!firstPrimarySample || wake.count == 0L || announced) return false
+            announced = true
+            return true
+        }
+    }
+
+    @Volatile private var activeStart: CaptureStart? = null
     private var srcScreen = false
     private var srcSys = false
     private var srcMic = false
@@ -174,8 +185,9 @@ class RecorderService : Service() {
             abort(getString(R.string.rec_start_failed))
             return
         }
-        val wake = CountDownLatch(1)
-        activeStart = wake
+        val session = CaptureStart(if (BuildConfig.DEBUG) RecordingPerf() else null)
+        session.perf?.mark(RecordingPerf.Phase.START_REQUESTED)
+        activeStart = session
         if (projecting && data != null) {
             try {
                 val p = checkNotNull(getSystemService(MediaProjectionManager::class.java).getMediaProjection(result, data)) {
@@ -184,7 +196,15 @@ class RecorderService : Service() {
                 projection = p
                 val callback = object : MediaProjection.Callback() {
                     override fun onStop() {
-                        if (activeStart === wake && projection === p) stopRecording()
+                        if (activeStart === session && projection === p) stopRecording()
+                    }
+
+                    override fun onCapturedContentResize(width: Int, height: Int) {
+                        if (Build.VERSION.SDK_INT >= 34 && activeStart === session && projection === p &&
+                            width > 0 && height > 0) {
+                            // Android fits resized content into the fixed codec surface and MP4 track.
+                            session.perf?.noteCaptureSize(width, height)
+                        }
                     }
                 }
                 projectionCallback = callback
@@ -210,10 +230,11 @@ class RecorderService : Service() {
         notifyRec()
         registerSafetyReceiver()
         val capture = projection
-        Thread({ begin(n, notBefore, wake, capture) }, "rec-start").start()
+        Thread({ begin(n, notBefore, session, capture) }, "rec-start").start()
     }
 
-    private fun begin(n: Int, notBefore: Long, wake: CountDownLatch, capture: MediaProjection?) {
+    private fun begin(n: Int, notBefore: Long, session: CaptureStart, capture: MediaProjection?) {
+        val wake = session.wake
         var prepared: Output? = null
         try {
             var left = n
@@ -221,7 +242,7 @@ class RecorderService : Service() {
                 if (wake.await(1L, TimeUnit.SECONDS)) throw CancellationException()
                 val count = --left
                 main.post {
-                    if (activeStart !== wake || wake.count == 0L) return@post
+                    if (activeStart !== session || wake.count == 0L) return@post
                     RecState.countdown = count
                     RecState.post()
                     notifyRec()
@@ -235,7 +256,7 @@ class RecorderService : Service() {
             val cands = if (srcScreen) Caps.candidates(this, prefs) else emptyList()
             if (wake.count == 0L) throw CancellationException()
             if (srcScreen && cands.isEmpty()) throw Caps.NoHardwareEncoder()
-            val out = Outputs.create(this, prefs, srcScreen).also { prepared = it }
+            val out = Outputs.create(this, prefs, srcScreen, session.perf).also { prepared = it }
             if (wake.count == 0L) throw CancellationException()
             val cfg = Engine.Cfg(
                 srcScreen, srcSys, srcMic, cands,
@@ -244,42 +265,40 @@ class RecorderService : Service() {
             )
             val eng = Engine(cfg, capture, out, onAudioOmitted = {
                 main.post {
-                    if (activeStart === wake && !destroyed && wake.count != 0L &&
+                    if (activeStart === session && !destroyed && wake.count != 0L &&
                         RecState.s != RecState.S.SAVING) Ui.toast(this, R.string.gate_audio_omitted)
                 }
-            }) { msg ->
+            }, onFirstPrimarySample = {
+                session.perf?.mark(RecordingPerf.Phase.FIRST_SAMPLE)
                 main.post {
-                    if (activeStart !== wake) return@post
+                    if (activeStart !== session || RecState.s != RecState.S.COUNTDOWN) return@post
+                    session.firstPrimarySample = true
+                    completeStart(session)
+                }
+            }, perf = session.perf) { msg ->
+                main.post {
+                    if (activeStart !== session) return@post
                     Log.w("LiteRec", msg)
-                    // The handoff will observe Engine.failureMessage if a codec fails during start.
-                    if (RecState.s != RecState.S.COUNTDOWN) stopRecording(updateNotification = !destroyed)
+                    if (engine != null) stopRecording(updateNotification = !destroyed)
                 }
             }
             eng.start { wake.count != 0L }
-            val chosen = eng.chosen
             main.post {
-                engine = eng
-                output = out
-                RecState.beginTimer(eng.playbackElapsedMs())
-                RecState.videoProfile = chosen?.let { RecState.VideoProfile(it, eng.chosenBitrate) }
-                RecState.s = RecState.S.RECORDING
-                if (wake.count == 0L || eng.failureMessage != null) {
-                    stopRecording(updateNotification = !destroyed)
+                if (activeStart !== session) {
+                    Thread({
+                        runCatching { eng.stop() }
+                        runCatching { out.finish(false) }
+                    }, "rec-finish").start()
                     return@post
                 }
-                if (out.fellBack) Ui.toast(this, R.string.rec_folder_fallback)
-                if (chosen != null && !chosen.requested) {
-                    Ui.toast(this, getString(R.string.compat_video_adapted, chosen.label))
-                }
-                RecordingFeedback.started(this)
-                RecState.post()
-                notifyRec()
-                main.postDelayed(storageCheck, 5000L)
+                engine = eng
+                output = out
+                completeStart(session)
             }
         } catch (e: Throwable) {
             runCatching { prepared?.finish(false) }
             main.post {
-                if (activeStart !== wake) return@post
+                if (activeStart !== session) return@post
                 if (wake.count != 0L && e !is CancellationException) {
                     Log.w("QingLu", "Could not start recording", e)
                     Ui.toast(this, when {
@@ -288,9 +307,35 @@ class RecorderService : Service() {
                         else -> R.string.rec_start_failed
                     })
                 }
+                reportPerf(session.perf)
                 cleanup()
             }
         }
+    }
+
+    private fun completeStart(session: CaptureStart) {
+        if (activeStart !== session || RecState.s != RecState.S.COUNTDOWN) return
+        val eng = engine ?: return
+        val out = checkNotNull(output)
+        if (destroyed || session.wake.count == 0L || eng.failureMessage != null) {
+            stopRecording(updateNotification = !destroyed)
+            return
+        }
+        if (!session.claimRecording()) return
+
+        val chosen = eng.chosen
+        RecState.beginTimer(eng.playbackElapsedMs())
+        RecState.videoProfile = chosen?.let { RecState.VideoProfile(it, eng.chosenBitrate) }
+        RecState.s = RecState.S.RECORDING
+        session.perf?.mark(RecordingPerf.Phase.RECORDING)
+        if (out.fellBack) Ui.toast(this, R.string.rec_folder_fallback)
+        if (chosen != null && !chosen.requested) {
+            Ui.toast(this, getString(R.string.compat_video_adapted, chosen.label))
+        }
+        RecordingFeedback.started(this)
+        RecState.post()
+        notifyRec()
+        main.postDelayed(storageCheck, 5000L)
     }
 
     @Suppress("DEPRECATION")
@@ -346,16 +391,20 @@ class RecorderService : Service() {
     }
 
     private fun stopRecording(updateNotification: Boolean = true) {
+        val perf = activeStart?.perf
         when (RecState.s) {
             RecState.S.COUNTDOWN -> {
-                activeStart?.countDown()
-                return
+                perf?.mark(RecordingPerf.Phase.STOP_REQUESTED)
+                activeStart?.wake?.countDown()
+                val pending = engine ?: return
+                RecState.beginTimer(pending.playbackElapsedMs())
             }
-            RecState.S.RECORDING, RecState.S.PAUSED -> {}
+            RecState.S.RECORDING, RecState.S.PAUSED -> perf?.mark(RecordingPerf.Phase.STOP_REQUESTED)
             else -> return
         }
         if (RecState.s == RecState.S.RECORDING) RecState.pauseTimer()
         RecState.s = RecState.S.SAVING
+        perf?.mark(RecordingPerf.Phase.SAVING)
         RecState.post()
         if (updateNotification) notifyRec()
         main.removeCallbacks(storageCheck)
@@ -364,7 +413,7 @@ class RecorderService : Service() {
         highlightTimes.clear()
         highlightTimes.trimToSize()
         val durationMs = RecState.elapsed()
-        val cancelled = activeStart?.count == 0L
+        val cancelled = activeStart?.wake?.count == 0L
         val eng = engine
         val out = output
         engine = null
@@ -373,12 +422,12 @@ class RecorderService : Service() {
         val callback = projectionCallback
         projection = null
         projectionCallback = null
-        Thread({ finalizeRecording(eng, out, marks, durationMs, cancelled, capture, callback) }, "rec-finish").start()
+        Thread({ finalizeRecording(eng, out, marks, durationMs, cancelled, capture, callback, perf) }, "rec-finish").start()
     }
 
     private fun finalizeRecording(
         eng: Engine?, out: Output?, marks: List<Long>, durationMs: Long, cancelled: Boolean,
-        capture: MediaProjection?, callback: MediaProjection.Callback?
+        capture: MediaProjection?, callback: MediaProjection.Callback?, perf: RecordingPerf?
     ) {
         val muxed = try {
             eng?.stop() ?: false
@@ -389,10 +438,12 @@ class RecorderService : Service() {
             releaseProjection(capture, callback)
         }
         val playable = muxed && out != null && runCatching { out.isPlayable() }.getOrDefault(false)
+        if (playable) perf?.mark(RecordingPerf.Phase.VERIFIED)
         val bytes = if (playable) runCatching { out?.sizeBytes() ?: -1L }.getOrDefault(-1L)
             else -1L
         val ok = try {
             out?.finish(playable)
+            if (playable) perf?.mark(RecordingPerf.Phase.PUBLISHED)
             playable
         } catch (e: Exception) {
             Log.w("LiteRec", "Could not publish the recording", e)
@@ -413,6 +464,7 @@ class RecorderService : Service() {
                 true
             }
         } else false
+        perf?.mark(RecordingPerf.Phase.SIDECAR)
         val failed = eng?.failureMessage != null
         main.post {
             if (ok && out != null) {
@@ -433,7 +485,15 @@ class RecorderService : Service() {
             } else if (!cancelled || failed) {
                 Toast.makeText(applicationContext, getText(R.string.dot_recording_failed), Toast.LENGTH_SHORT).show()
             }
+            reportPerf(perf)
             cleanup()
+        }
+    }
+
+    private fun reportPerf(perf: RecordingPerf?) {
+        if (BuildConfig.DEBUG && perf != null) {
+            perf.mark(RecordingPerf.Phase.COMPLETED)
+            Log.d("QingLuPerf", perf.report())
         }
     }
 
@@ -473,6 +533,7 @@ class RecorderService : Service() {
             writer.println("qinglu_process_cpu_ms=${android.os.Process.getElapsedCpuTime()}")
             writer.println("qinglu_elapsed_ns=${SystemClock.elapsedRealtimeNanos()}")
             Debug.getRuntimeStat("art.gc.bytes-allocated")?.let { writer.println("qinglu_art_bytes_allocated=$it") }
+            if (BuildConfig.DEBUG) activeStart?.perf?.let { writer.println("qinglu_session_perf=${it.report()}") }
         } else {
             super.dump(fd, writer, args)
         }

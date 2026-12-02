@@ -2,6 +2,7 @@ package com.literec
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ComponentCallbacks2
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
@@ -27,6 +28,11 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import java.lang.ref.WeakReference
+import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.min
 
@@ -55,9 +61,15 @@ class EditorActivity : Activity(), SurfaceHolder.Callback {
     private var playUs = 0L
     private var zoom = 1f
 
-    @Volatile private var kfs: LongArray? = null
-    @Volatile private var kfsDone = false
+    private var kfs: LongArray? = null
+    private var kfsDone = false
     private var wave: WaveData? = null
+    private var analysisGeneration = 0
+    private var waveTask: Future<*>? = null
+    private var keyframeTask: Future<*>? = null
+    private val analysis = ThreadPoolExecutor(2, 2, 10L, TimeUnit.SECONDS, LinkedBlockingQueue()).apply {
+        allowCoreThreadTimeOut(true)
+    }
 
     private var mp: MediaPlayer? = null
     private var prepared = false
@@ -110,25 +122,31 @@ class EditorActivity : Activity(), SurfaceHolder.Callback {
 
         buildUi()
         Ui.handleBack(this, ::requestBack)
-        startPlayer()
+        kfsDone = !video
+        refresh()
+    }
 
-        // waveform + keyframes in the background
+    private fun loadAnalysis() {
+        if (wave != null) return
+        val app = applicationContext
+        val source = uri
+        val request = ++analysisGeneration
         val wd = WaveData.forDuration(durationUs)
         wave = wd
         timeline.wave = wd
-        Thread({ wd.decode(applicationContext, uri) }, "wave").start()
+        waveTask = analysis.submit { wd.decode(app, source) }
         if (video) {
-            Thread({
-                val k = Trimmer.keyframes(applicationContext, uri)
-                kfs = k
-                kfsDone = true
-                runOnUiThread {
+            keyframeTask = analysis.submit {
+                val k = Trimmer.keyframes(app, source)
+                h.post {
+                    if (request != analysisGeneration || isDestroyed) return@post
+                    kfs = k
+                    kfsDone = true
                     if (k != null) timeline.snap = { t -> Trimmer.snap(k, t) }
                     if (resumed) refresh()
                 }
-            }, "keyframes").start()
-        } else kfsDone = true
-        refresh()
+            }
+        }
     }
 
     // ------------------------------------------------------------------ UI
@@ -260,14 +278,24 @@ class EditorActivity : Activity(), SurfaceHolder.Callback {
         try {
             val m = MediaPlayer().also { created = it }
             m.setDataSource(this, uri)
-            m.setOnPreparedListener {
+            m.setOnPreparedListener { player ->
+                if (player !== mp) return@setOnPreparedListener
                 prepared = true
-                val first = segs.firstOrNull { !it.removed }
-                if (first != null) seekPlayer(effStart(first))
+                seekPlayer(playUs)
             }
-            m.setOnVideoSizeChangedListener { _, w, hh -> vw = w; vh = hh; fit() }
-            m.setOnCompletionListener { playBtn.text = getString(R.string.action_play); moveTo(durationUs, false) }
-            m.setOnErrorListener { _, _, _ -> Ui.toast(this, getString(R.string.editor_preview_failed)); true }
+            m.setOnVideoSizeChangedListener { player, w, hh ->
+                if (player === mp) { vw = w; vh = hh; fit() }
+            }
+            m.setOnCompletionListener { player ->
+                if (player === mp) {
+                    playBtn.text = getString(R.string.action_play)
+                    moveTo(durationUs, false)
+                }
+            }
+            m.setOnErrorListener { player, _, _ ->
+                if (player === mp) Ui.toast(this, getString(R.string.editor_preview_failed))
+                true
+            }
             surface?.holder?.surface?.let { if (it.isValid) m.setSurface(it) }
             mp = m
             m.prepareAsync()
@@ -507,16 +535,29 @@ class EditorActivity : Activity(), SurfaceHolder.Callback {
 
         val pieces = segs.map { it.copy() }
         val k = kfs
-        val useTree = uri.authority != android.provider.MediaStore.AUTHORITY
+        val source = uri
+        val isVideo = video
+        val useTree = source.authority != android.provider.MediaStore.AUTHORITY
         val ctx = applicationContext
+        val exportPrefs = prefs
+        val owner = WeakReference(this)
+        val handler = h
+        val dialog = WeakReference(dlg)
+        val progress = WeakReference(bar)
+        val status = WeakReference(label)
         Thread({
             var out: Output? = null
             var ok = false
             var failure: Throwable? = null
             try {
-                out = Outputs.createNamed(ctx, prefs, video, base, useTree)
-                val exported = Trimmer.export(ctx, uri, pieces, k, out, { pct ->
-                    runOnUiThread { if (!isDestroyed) { bar.progress = pct; label.text = getString(R.string.editor_save_progress, pct) } }
+                out = Outputs.createNamed(ctx, exportPrefs, isVideo, base, useTree)
+                val exported = Trimmer.export(ctx, source, pieces, k, out, { pct ->
+                    handler.post {
+                        val editor = owner.get() ?: return@post
+                        if (editor.isDestroyed) return@post
+                        progress.get()?.progress = pct
+                        status.get()?.text = editor.getString(R.string.editor_save_progress, pct)
+                    }
                 }, { cancelled.get() })
                 ok = exported && !cancelled.get() && out.isPlayable()
             } catch (e: Throwable) {
@@ -530,22 +571,23 @@ class EditorActivity : Activity(), SurfaceHolder.Callback {
             val fok = ok
             val newUri = fo?.uri
             val canReplace = fok && deleteOriginal && !cancelled.get() &&
-                newUri != null && newUri != uri && Output.isPlayable(ctx, newUri, video)
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                try { dlg.dismiss() } catch (_: Exception) { }
+                newUri != null && newUri != source && Output.isPlayable(ctx, newUri, isVideo)
+            handler.post {
+                val editor = owner.get() ?: return@post
+                if (editor.isDestroyed) return@post
+                runCatching { dialog.get()?.dismiss() }
                 if (fok && fo != null) {
                     var deleted = false
-                    if (canReplace && !cancelled.get()) deleted = Library.delete(this, uri)
-                    val message = if (deleteOriginal && !deleted) getString(R.string.editor_original_kept)
-                        else getString(R.string.editor_saved, fo.name)
-                    Ui.toast(this, message)
-                    fo.uri?.let { startActivity(PlayerActivity.intent(this, it, fo.video, fo.name)) }
-                    if (deleted) setResult(RESULT_OK, Intent().putExtra("deleted", true))
-                    finish()
+                    if (canReplace && !cancelled.get()) deleted = Library.delete(ctx, source)
+                    val message = if (deleteOriginal && !deleted) editor.getString(R.string.editor_original_kept)
+                        else editor.getString(R.string.editor_saved, fo.name)
+                    Ui.toast(editor, message)
+                    fo.uri?.let { editor.startActivity(PlayerActivity.intent(editor, it, fo.video, fo.name)) }
+                    if (deleted) editor.setResult(RESULT_OK, Intent().putExtra("deleted", true))
+                    editor.finish()
                 } else if (!cancelled.get()) {
                     failure?.let { Log.w("QingLu", "Clip export failed", it) }
-                    Ui.toast(this, R.string.editor_save_failed)
+                    Ui.toast(editor, R.string.editor_save_failed)
                 }
             }
         }, "trim-export").start()
@@ -572,6 +614,8 @@ class EditorActivity : Activity(), SurfaceHolder.Callback {
         super.onResume()
         resumed = true
         if (::timeline.isInitialized) {
+            if (mp == null) startPlayer()
+            loadAnalysis()
             refresh()
             h.post(ticker)
             h.post(waveTick)
@@ -582,16 +626,56 @@ class EditorActivity : Activity(), SurfaceHolder.Callback {
         resumed = false
         h.removeCallbacks(ticker)
         h.removeCallbacks(waveTick)
-        mp?.let { try { if (it.isPlaying) it.pause() } catch (_: Exception) { } }
+        mp?.let { player ->
+            runCatching {
+                if (prepared && player.isPlaying) {
+                    if (System.currentTimeMillis() >= ignoreUntil) {
+                        playUs = (player.currentPosition * 1000L).coerceIn(0L, durationUs)
+                    }
+                    player.pause()
+                }
+            }
+        }
         if (::playBtn.isInitialized) playBtn.text = getString(R.string.action_play)
         super.onPause()
     }
 
-    override fun onDestroy() {
-        h.removeCallbacksAndMessages(null)
+    override fun onStop() {
+        releasePreview()
+        super.onStop()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!resumed && level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) releasePreview()
+    }
+
+    private fun releasePreview() {
+        analysisGeneration++
         wave?.cancel = true
-        try { mp?.release() } catch (_: Exception) { }
+        waveTask?.cancel(true)
+        keyframeTask?.cancel(true)
+        waveTask = null
+        keyframeTask = null
+        analysis.purge()
+        wave = null
+        kfs = null
+        kfsDone = !video
+        if (::timeline.isInitialized) {
+            timeline.wave = null
+            timeline.snap = null
+        }
+        val player = mp
         mp = null
+        prepared = false
+        runCatching { player?.release() }
+    }
+
+    override fun onDestroy() {
+        releasePreview()
+        analysis.shutdownNow()
+        h.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 }

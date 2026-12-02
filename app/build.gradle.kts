@@ -18,8 +18,8 @@ android {
         applicationId = "com.silkrec.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.1"
+        versionCode = 5
+        versionName = "1.2"
         resourceConfigurations += listOf("en", "zh-rCN", "zh-rTW", "ja", "ko", "es", "pt-rBR", "ru", "de", "fr", "in")
     }
 
@@ -56,7 +56,11 @@ android {
     }
 
     buildFeatures {
-        buildConfig = false
+        buildConfig = true
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     dependenciesInfo {
@@ -79,4 +83,8 @@ tasks.matching { it.name == "packageRelease" || it.name == "packageReleaseBundle
     doFirst { check(releaseSigningReady) { "Configure the four LITEREC_RELEASE_* variables for a public build." } }
 }
 
-// Intentionally no dependencies: platform widgets only (no AndroidX, no Material, no Compose).
+// Platform widgets only in the app. These dependencies are for host-side tests.
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.mockito:mockito-core:5.3.1")
+}
