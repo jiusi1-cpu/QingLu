@@ -1,0 +1,1 @@
+Offline screen recording with a floating timer and local clip trimming

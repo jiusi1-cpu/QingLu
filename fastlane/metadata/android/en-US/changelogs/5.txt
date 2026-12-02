@@ -1,0 +1,1 @@
+The timer confirms recording after the first sample is written. A failed save retains a verified recording when available. Large files use a faster copy path on supported destinations. The library uses a smaller thumbnail cache, and the editor releases preview resources in the background while active exports continue.

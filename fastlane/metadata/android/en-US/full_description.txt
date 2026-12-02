@@ -1,0 +1,5 @@
+QingLu records the screen on phones and tablets for tutorials, app walkthroughs, and gameplay. A small floating timer shows the recording duration. Tap it once to reveal the stop control, then tap again to stop.
+
+Choose 1080p, 1440p, or native resolution, and a frame rate supported by your device's hardware encoder. Record with the microphone, with internal audio on Android 10 and later when the source app permits capture, or with both. Save and trim recordings on your device.
+
+QingLu requires Android 7.0 or later and works offline without ads or analytics. It is based on LiteRec by geethut-stack and is licensed under MIT.

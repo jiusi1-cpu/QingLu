@@ -3,3 +3,5 @@ gradlew text eol=lf
 *.bat text eol=crlf
 *.xml text eol=lf
 *.yml text eol=lf
+LICENSE text eol=lf
+NOTICE text eol=lf

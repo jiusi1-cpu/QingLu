@@ -69,6 +69,14 @@ bash ./gradlew :app:assembleDebug :app:lintDebug
 
 Windows 运行 `.\gradlew.bat :app:assembleDebug :app:lintDebug`。调试 APK 在 `app/build/outputs/apk/debug/`。
 
+应用商店审核方可用以下命令独立构建未签名的 Release APK。
+
+```sh
+bash ./gradlew :app:assembleRelease -PqingluUnsignedRelease=true
+```
+
+构建产物在 `app/build/outputs/apk/release/`。[Fastlane 元数据](fastlane/metadata/android)包含商店简介、截图和各版本更新日志。
+
 ## 签名和发布
 
 在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 中添加以下 Secrets。

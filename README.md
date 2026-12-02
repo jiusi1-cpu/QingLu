@@ -69,6 +69,14 @@ bash ./gradlew :app:assembleDebug :app:lintDebug
 
 On Windows, run `.\gradlew.bat :app:assembleDebug :app:lintDebug`. The debug APK is in `app/build/outputs/apk/debug/`.
 
+This command builds an unsigned release APK for store verification.
+
+```sh
+bash ./gradlew :app:assembleRelease -PqingluUnsignedRelease=true
+```
+
+The APK is in `app/build/outputs/apk/release/`. Store descriptions, screenshots, and per-version changelogs live in [Fastlane metadata](fastlane/metadata/android).
+
 ## Publish a signed release
 
 Add the four repository secrets under **Settings → Secrets and variables → Actions**.

@@ -3,12 +3,13 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val unsignedVerification = providers.gradleProperty("qingluUnsignedRelease").orNull == "true"
 val releaseStore = providers.environmentVariable("LITEREC_RELEASE_KEYSTORE").orNull
 val releaseStorePassword = providers.environmentVariable("LITEREC_RELEASE_STORE_PASSWORD").orNull
 val releaseAlias = providers.environmentVariable("LITEREC_RELEASE_KEY_ALIAS").orNull
 val releaseKeyPassword = providers.environmentVariable("LITEREC_RELEASE_KEY_PASSWORD").orNull
-val releaseSigningReady = listOf(releaseStore, releaseStorePassword, releaseAlias, releaseKeyPassword)
-    .all { !it.isNullOrBlank() }
+val releaseSigningReady = !unsignedVerification &&
+    listOf(releaseStore, releaseStorePassword, releaseAlias, releaseKeyPassword).all { !it.isNullOrBlank() }
 
 android {
     namespace = "com.literec"
@@ -80,7 +81,13 @@ android {
 }
 
 tasks.matching { it.name == "packageRelease" || it.name == "packageReleaseBundle" }.configureEach {
-    doFirst { check(releaseSigningReady) { "Configure the four LITEREC_RELEASE_* variables for a public build." } }
+    inputs.property("qingluUnsignedRelease", unsignedVerification)
+    doFirst {
+        check(releaseSigningReady || unsignedVerification) {
+            "Configure the four LITEREC_RELEASE_* variables for a public build. " +
+                "Use -PqingluUnsignedRelease=true to build an unsigned verification APK."
+        }
+    }
 }
 
 // Platform widgets only in the app. These dependencies are for host-side tests.
