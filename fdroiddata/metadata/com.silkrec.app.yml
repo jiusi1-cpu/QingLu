@@ -1,0 +1,29 @@
+Categories:
+  - Multimedia
+License: MIT
+SourceCode: https://github.com/jiusi1-cpu/QingLu
+IssueTracker: https://github.com/jiusi1-cpu/QingLu/issues
+Changelog: https://github.com/jiusi1-cpu/QingLu/releases
+
+AutoName: QingLu
+RepoType: git
+Repo: https://github.com/jiusi1-cpu/QingLu.git
+
+Builds:
+  - versionName: '1.2'
+    versionCode: 5
+    commit: 8010c1da31c53a5853a9121722a3a3c5ecc379cd
+    subdir: app
+    gradle:
+      - 'yes'
+    gradleprops:
+      - qingluUnsignedRelease=true
+    binary: https://github.com/jiusi1-cpu/QingLu/releases/download/v1.2.0/QingLu.apk
+
+AllowedAPKSigningKeys:
+  - 8c21fcf73361efde233f932526bbce53d6fcd88928fe2f89ecc553ee0f8b2ac1
+
+AutoUpdateMode: None
+UpdateCheckMode: Tags
+CurrentVersion: '1.2'
+CurrentVersionCode: 5
