@@ -58,6 +58,21 @@ object ControlModePolicy {
     const val MODE_NOTIFICATION_HIDDEN = 1
     const val NOTIFICATION_RESUME_DELAY_MS = 350L
     const val CAPSULE_AUTO_COLLAPSE_MS = 3_000L
+    const val RECORDING_CONTROL_CHANNEL_ID = "recording_control_v2"
+    const val LEGACY_RECORDING_CHANNEL_ID = "rec"
+
+    enum class NotificationCheckAction {
+        READY,
+        REQUEST_RUNTIME_PERMISSION,
+        OPEN_NOTIFICATION_SETTINGS
+    }
+
+    data class ModeSwitchDirective(
+        val enablePersistentOverlay: Boolean,
+        val stopAllOverlays: Boolean,
+        val promptOverlayPermission: Boolean,
+        val checkNotificationPermission: Boolean
+    )
 
     data class ControlActions(
         val showPause: Boolean,
@@ -69,6 +84,59 @@ object ControlModePolicy {
 
     fun isFloatingAllowed(controlMode: Int): Boolean =
         controlMode != MODE_NOTIFICATION_HIDDEN
+
+    fun resolveModeSelection(
+        controlMode: Int,
+        canDrawOverlays: Boolean,
+        fromUser: Boolean
+    ): ModeSwitchDirective = if (controlMode == MODE_NOTIFICATION_HIDDEN) {
+        ModeSwitchDirective(
+            enablePersistentOverlay = false,
+            stopAllOverlays = true,
+            promptOverlayPermission = false,
+            checkNotificationPermission = fromUser
+        )
+    } else if (canDrawOverlays) {
+        ModeSwitchDirective(
+            enablePersistentOverlay = true,
+            stopAllOverlays = false,
+            promptOverlayPermission = false,
+            checkNotificationPermission = false
+        )
+    } else {
+        ModeSwitchDirective(
+            enablePersistentOverlay = false,
+            stopAllOverlays = true,
+            promptOverlayPermission = fromUser,
+            checkNotificationPermission = false
+        )
+    }
+
+    fun evaluateNotificationCheck(
+        sdkInt: Int,
+        postNotificationsGranted: Boolean,
+        appNotificationsEnabled: Boolean,
+        channelBlocked: Boolean,
+        permissionRequestedBefore: Boolean,
+        shouldShowRationale: Boolean
+    ): NotificationCheckAction {
+        if (sdkInt >= 33 && !postNotificationsGranted) {
+            return if (!permissionRequestedBefore || shouldShowRationale) {
+                NotificationCheckAction.REQUEST_RUNTIME_PERMISSION
+            } else {
+                NotificationCheckAction.OPEN_NOTIFICATION_SETTINGS
+            }
+        }
+        if (!appNotificationsEnabled || channelBlocked) {
+            return NotificationCheckAction.OPEN_NOTIFICATION_SETTINGS
+        }
+        return NotificationCheckAction.READY
+    }
+
+    fun shouldBlockStartForMissingNotification(
+        controlMode: Int,
+        notificationReady: Boolean
+    ): Boolean = controlMode == MODE_NOTIFICATION_HIDDEN && !notificationReady
 
     fun shouldPromptOverlayPermissionOnStart(
         controlMode: Int,
@@ -86,6 +154,35 @@ object ControlModePolicy {
         fromNotification: Boolean,
         configuredDelayMs: Long = NOTIFICATION_RESUME_DELAY_MS
     ): Long = if (fromNotification) configuredDelayMs.coerceAtLeast(0L) else 0L
+
+    fun formatClock(elapsedMs: Long): String {
+        val totalSeconds = elapsedMs.coerceAtLeast(0L) / 1_000L
+        val hours = totalSeconds / 3_600L
+        val minutes = (totalSeconds / 60L) % 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) {
+            String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds)
+        }
+    }
+
+    fun formatNotificationTitle(
+        state: RecState.S,
+        elapsedMs: Long,
+        recordingLabel: CharSequence,
+        pausedLabel: CharSequence,
+        savingLabel: CharSequence,
+        waitLabel: CharSequence,
+        countdownSeconds: Int = 0,
+        countdownLabel: CharSequence = waitLabel
+    ): String = when (state) {
+        RecState.S.COUNTDOWN -> (if (countdownSeconds > 0) countdownLabel else waitLabel).toString()
+        RecState.S.PAUSED -> "$pausedLabel · ${formatClock(elapsedMs)}"
+        RecState.S.SAVING -> savingLabel.toString()
+        RecState.S.RECORDING -> "$recordingLabel · ${formatClock(elapsedMs)}"
+        RecState.S.IDLE -> recordingLabel.toString()
+    }
 
     fun actionsForState(state: RecState.S): ControlActions = when (state) {
         RecState.S.RECORDING -> ControlActions(

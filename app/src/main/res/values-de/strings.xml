@@ -199,4 +199,9 @@
     <string name="rec_low_storage_saved">Speicher unter 500 MB · %1$s</string>
     <string name="rec_low_storage_stopped">Speicher unter 500 MB. Aufnahme beendet.</string>
     <string name="dot_saved_segments">%1$s (%2$d Teile)</string>
+    <string name="monitor_control_mode">Steuerung</string>
+    <string name="monitor_control_floating">Schwebend</string>
+    <string name="monitor_control_notification">Benachrichtigung</string>
+    <string name="compat_notify_required_title">Benachrichtigungen aktivieren</string>
+    <string name="compat_notify_required_hint">Im Benachrichtigungsmodus werden Live-Timer, Pause und Stopp in der Benachrichtigungsleiste angezeigt. Aktiviere Benachrichtigungen und den Aufnahmekanal in den Systemeinstellungen.</string>
 </resources>

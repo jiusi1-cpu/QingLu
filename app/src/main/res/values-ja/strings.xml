@@ -199,4 +199,9 @@
     <string name="rec_low_storage_saved">空き容量が 500 MB 未満 · %1$s</string>
     <string name="rec_low_storage_stopped">空き容量が 500 MB 未満のため録画を停止しました。</string>
     <string name="dot_saved_segments">%1$s（全 %2$d 分割）</string>
+    <string name="monitor_control_mode">操作方式</string>
+    <string name="monitor_control_floating">フローティング</string>
+    <string name="monitor_control_notification">通知欄</string>
+    <string name="compat_notify_required_title">通知の許可が必要です</string>
+    <string name="compat_notify_required_hint">通知欄モードでは通知シェードにリアルタイム計測と一時停止・停止ボタンを表示します。システム設定で通知と録画コントロール通知をオンにしてください。</string>
 </resources>

@@ -410,4 +410,185 @@ class CoreRecordingPolishTest {
         assertFalse(saving.showStop)
         assertTrue(saving.timerFrozen)
     }
+
+    @Test
+    fun switchingToNotificationModeImmediatelyStopsPersistentAndSessionOverlays() {
+        val toNotification = ControlModePolicy.resolveModeSelection(
+            controlMode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN,
+            canDrawOverlays = true,
+            fromUser = true
+        )
+        assertTrue(toNotification.stopAllOverlays)
+        assertFalse(toNotification.enablePersistentOverlay)
+        assertFalse(toNotification.promptOverlayPermission)
+        assertTrue(toNotification.checkNotificationPermission)
+        assertFalse(ControlModePolicy.isFloatingAllowed(ControlModePolicy.MODE_NOTIFICATION_HIDDEN))
+        assertFalse(
+            ControlModePolicy.shouldShowSessionOverlay(
+                controlMode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN,
+                persistentOverlayActive = true,
+                canDrawOverlays = true
+            )
+        )
+        assertFalse(
+            ControlModePolicy.shouldShowSessionOverlay(
+                controlMode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN,
+                persistentOverlayActive = false,
+                canDrawOverlays = true
+            )
+        )
+
+        val toFloatingWithoutPerm = ControlModePolicy.resolveModeSelection(
+            controlMode = ControlModePolicy.MODE_FLOATING,
+            canDrawOverlays = false,
+            fromUser = true
+        )
+        assertTrue(toFloatingWithoutPerm.stopAllOverlays)
+        assertFalse(toFloatingWithoutPerm.enablePersistentOverlay)
+        assertTrue(toFloatingWithoutPerm.promptOverlayPermission)
+        assertFalse(toFloatingWithoutPerm.checkNotificationPermission)
+
+        val toFloatingWithPerm = ControlModePolicy.resolveModeSelection(
+            controlMode = ControlModePolicy.MODE_FLOATING,
+            canDrawOverlays = true,
+            fromUser = true
+        )
+        assertFalse(toFloatingWithPerm.stopAllOverlays)
+        assertTrue(toFloatingWithPerm.enablePersistentOverlay)
+        assertFalse(toFloatingWithPerm.promptOverlayPermission)
+    }
+
+    @Test
+    fun notificationPermissionAndChannelChecksRequestOrBlockStartWhenMissing() {
+        // 1) Android 13+ first-time switch to Notification mode -> runtime permission request
+        assertEquals(
+            ControlModePolicy.NotificationCheckAction.REQUEST_RUNTIME_PERMISSION,
+            ControlModePolicy.evaluateNotificationCheck(
+                sdkInt = 34,
+                postNotificationsGranted = false,
+                appNotificationsEnabled = false,
+                channelBlocked = false,
+                permissionRequestedBefore = false,
+                shouldShowRationale = false
+            )
+        )
+        // 2) Android 13+ denied once (rationale = true) -> still requests runtime permission
+        assertEquals(
+            ControlModePolicy.NotificationCheckAction.REQUEST_RUNTIME_PERMISSION,
+            ControlModePolicy.evaluateNotificationCheck(
+                sdkInt = 34,
+                postNotificationsGranted = false,
+                appNotificationsEnabled = false,
+                channelBlocked = false,
+                permissionRequestedBefore = true,
+                shouldShowRationale = true
+            )
+        )
+        // 3) Android 13+ permanently denied -> opens system app notification settings
+        assertEquals(
+            ControlModePolicy.NotificationCheckAction.OPEN_NOTIFICATION_SETTINGS,
+            ControlModePolicy.evaluateNotificationCheck(
+                sdkInt = 34,
+                postNotificationsGranted = false,
+                appNotificationsEnabled = false,
+                channelBlocked = false,
+                permissionRequestedBefore = true,
+                shouldShowRationale = false
+            )
+        )
+        // 4) Permission granted (or API < 33), but system notification master toggle or v2 channel disabled
+        assertEquals(
+            ControlModePolicy.NotificationCheckAction.OPEN_NOTIFICATION_SETTINGS,
+            ControlModePolicy.evaluateNotificationCheck(
+                sdkInt = 31,
+                postNotificationsGranted = true,
+                appNotificationsEnabled = false,
+                channelBlocked = false,
+                permissionRequestedBefore = false,
+                shouldShowRationale = false
+            )
+        )
+        assertEquals(
+            ControlModePolicy.NotificationCheckAction.OPEN_NOTIFICATION_SETTINGS,
+            ControlModePolicy.evaluateNotificationCheck(
+                sdkInt = 34,
+                postNotificationsGranted = true,
+                appNotificationsEnabled = true,
+                channelBlocked = true,
+                permissionRequestedBefore = true,
+                shouldShowRationale = false
+            )
+        )
+        // 5) Fully authorized and channel active -> READY
+        assertEquals(
+            ControlModePolicy.NotificationCheckAction.READY,
+            ControlModePolicy.evaluateNotificationCheck(
+                sdkInt = 34,
+                postNotificationsGranted = true,
+                appNotificationsEnabled = true,
+                channelBlocked = false,
+                permissionRequestedBefore = true,
+                shouldShowRationale = false
+            )
+        )
+
+        // Start guard blocks silent start in Notification mode when notifications are missing
+        assertTrue(
+            ControlModePolicy.shouldBlockStartForMissingNotification(
+                controlMode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN,
+                notificationReady = false
+            )
+        )
+        assertFalse(
+            ControlModePolicy.shouldBlockStartForMissingNotification(
+                controlMode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN,
+                notificationReady = true
+            )
+        )
+        assertFalse(
+            ControlModePolicy.shouldBlockStartForMissingNotification(
+                controlMode = ControlModePolicy.MODE_FLOATING,
+                notificationReady = false
+            )
+        )
+        assertEquals("recording_control_v2", ControlModePolicy.RECORDING_CONTROL_CHANNEL_ID)
+    }
+
+    @Test
+    fun notificationTimerTextIncrementsWhileRecordingFreezesOnPauseAndContinuesOnResume() {
+        val timeline = RecordingTimeline()
+        val t0Us = 10_000_000L
+        timeline.start(t0Us)
+
+        fun titleAt(state: RecState.S, nowUs: Long): String {
+            val activeMs = timeline.elapsedActiveUs(nowUs) / 1_000L
+            return ControlModePolicy.formatNotificationTitle(
+                state = state,
+                elapsedMs = activeMs,
+                recordingLabel = "正在录制",
+                pausedLabel = "已暂停",
+                savingLabel = "保存中…",
+                waitLabel = "准备录制…"
+            )
+        }
+
+        // Recording: 0s -> 01:24 -> 01:25
+        assertEquals("正在录制 · 00:00", titleAt(RecState.S.RECORDING, t0Us))
+        assertEquals("正在录制 · 01:24", titleAt(RecState.S.RECORDING, t0Us + 84_000_000L))
+        assertEquals("正在录制 · 01:25", titleAt(RecState.S.RECORDING, t0Us + 85_000_000L))
+
+        // Pause at 85s for 40s -> frozen at 01:25 throughout pause
+        val pauseAtUs = t0Us + 85_000_000L
+        assertTrue(timeline.pause(pauseAtUs))
+        assertEquals("已暂停 · 01:25", titleAt(RecState.S.PAUSED, pauseAtUs))
+        assertEquals("已暂停 · 01:25", titleAt(RecState.S.PAUSED, pauseAtUs + 15_000_000L))
+        assertEquals("已暂停 · 01:25", titleAt(RecState.S.PAUSED, pauseAtUs + 40_000_000L))
+
+        // Resume at 125s -> continues cleanly from 01:25 -> 01:26 -> 02:00
+        val resumeAtUs = pauseAtUs + 40_000_000L
+        assertTrue(timeline.resume(resumeAtUs))
+        assertEquals("正在录制 · 01:25", titleAt(RecState.S.RECORDING, resumeAtUs))
+        assertEquals("正在录制 · 01:26", titleAt(RecState.S.RECORDING, resumeAtUs + 1_000_000L))
+        assertEquals("正在录制 · 02:00", titleAt(RecState.S.RECORDING, resumeAtUs + 35_000_000L))
+    }
 }

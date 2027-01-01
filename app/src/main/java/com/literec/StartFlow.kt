@@ -84,17 +84,38 @@ class StartFlow(
 
     private fun explainPermissions() {
         val required = missingRequired()
-        val notify = Platform.notificationsMissing(activity) && !prefs.notificationsConsidered
+        val notifyReady = Platform.isNotificationControlReady(activity)
+        val notifyRequired = ControlModePolicy.shouldBlockStartForMissingNotification(
+            prefs.controlMode,
+            notifyReady
+        )
+        if (notifyRequired && required.isEmpty() &&
+            Platform.evaluateNotificationControl(activity, prefs) ==
+                ControlModePolicy.NotificationCheckAction.OPEN_NOTIFICATION_SETTINGS
+        ) {
+            dialog = DENIED
+            prompt = Platform.showNotificationRequiredDialog(
+                activity,
+                onSettingsOpened = ::cancel,
+                onCancel = ::cancel
+            )
+            return
+        }
+        val notify = if (notifyRequired) {
+            Platform.notificationsMissing(activity)
+        } else {
+            Platform.notificationsMissing(activity) && !prefs.notificationsConsidered
+        }
         val overlayPrompt = screen && ControlModePolicy.shouldPromptOverlayPermissionOnStart(
             controlMode = prefs.controlMode,
             canDrawOverlays = Settings.canDrawOverlays(activity),
             alreadyConsidered = prefs.overlayConsidered
         )
-        if (required.isEmpty() && !notify && !overlayPrompt) {
+        if (required.isEmpty() && !notify && !notifyRequired && !overlayPrompt) {
             openConsent()
             return
         }
-        if (required.isEmpty() && !notify && overlayPrompt) {
+        if (required.isEmpty() && !notify && !notifyRequired && overlayPrompt) {
             dialog = EXPLAIN
             prompt = AlertDialog.Builder(activity)
                 .setTitle(R.string.glass_overlay_setting)
@@ -117,28 +138,32 @@ class StartFlow(
             when (it) {
                 Manifest.permission.RECORD_AUDIO -> R.string.compat_audio_hint
                 Manifest.permission.WRITE_EXTERNAL_STORAGE -> R.string.compat_storage_required
-                else -> R.string.compat_notify_hint
+                else -> if (notifyRequired) R.string.compat_notify_required_hint else R.string.compat_notify_hint
             }
         }
+        val canContinueWithoutGrant = required.isEmpty() && !notifyRequired
         dialog = EXPLAIN
         prompt = AlertDialog.Builder(activity)
-            .setTitle(R.string.compat_permissions)
+            .setTitle(if (notifyRequired && required.isEmpty()) R.string.compat_notify_required_title else R.string.compat_permissions)
             .setMessage(messages.joinToString("\n\n") { activity.getString(it) })
             .setPositiveButton(R.string.compat_allow) { _, _ ->
-                if (notify) prefs.notificationsConsidered = true
+                if (notify) {
+                    prefs.notificationsConsidered = true
+                    prefs.notificationPermissionRequested = true
+                }
                 dialog = 0
                 try { activity.requestPermissions(needed.toTypedArray(), PERMISSION_REQUEST) }
                 catch (_: RuntimeException) { fail(R.string.glass_projection_launch_failed) }
             }
             .setNeutralButton(R.string.compat_system_settings) { _, _ ->
                 if (notify) prefs.notificationsConsidered = true
-                if (required.isEmpty() && Build.VERSION.SDK_INT >= 33) {
+                if (required.isEmpty()) {
                     Platform.openSettings(activity, Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 } else Platform.openSettings(activity)
                 cancel()
             }
-            .setNegativeButton(if (required.isEmpty()) R.string.compat_continue else android.R.string.cancel) { _, _ ->
-                if (required.isEmpty()) {
+            .setNegativeButton(if (canContinueWithoutGrant) R.string.compat_continue else android.R.string.cancel) { _, _ ->
+                if (canContinueWithoutGrant) {
                     if (notify) prefs.notificationsConsidered = true
                     openConsent()
                 } else cancel()
@@ -165,11 +190,23 @@ class StartFlow(
 
     private fun handleRequiredPermissions() {
         val missing = missingRequired()
-        if (missing.isEmpty()) {
+        val notifyBlocked = ControlModePolicy.shouldBlockStartForMissingNotification(
+            prefs.controlMode,
+            Platform.isNotificationControlReady(activity)
+        )
+        if (missing.isEmpty() && !notifyBlocked) {
             openConsent()
             return
         }
         dialog = DENIED
+        if (missing.isEmpty() && notifyBlocked) {
+            prompt = Platform.showNotificationRequiredDialog(
+                activity,
+                onSettingsOpened = ::cancel,
+                onCancel = ::cancel
+            )
+            return
+        }
         val reason = if (Manifest.permission.RECORD_AUDIO in missing) R.string.compat_audio_hint
             else R.string.compat_storage_required
         prompt = AlertDialog.Builder(activity)
@@ -242,7 +279,11 @@ class StartFlow(
         if (Build.VERSION.SDK_INT >= 34 && microphone && !activity.hasWindowFocus()) return
         val command = pendingCommand ?: return
         pendingCommand = null
-        if (missingRequired().isNotEmpty()) {
+        val notifyBlocked = ControlModePolicy.shouldBlockStartForMissingNotification(
+            prefs.controlMode,
+            Platform.isNotificationControlReady(activity)
+        )
+        if (missingRequired().isNotEmpty() || notifyBlocked) {
             handleRequiredPermissions()
             return
         }

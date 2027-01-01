@@ -199,4 +199,9 @@
     <string name="rec_low_storage_saved">Stockage sous 500 Mo · %1$s</string>
     <string name="rec_low_storage_stopped">Stockage sous 500 Mo. Enregistrement arrêté.</string>
     <string name="dot_saved_segments">%1$s (%2$d parties)</string>
+    <string name="monitor_control_mode">Mode de contrôle</string>
+    <string name="monitor_control_floating">Flottant</string>
+    <string name="monitor_control_notification">Notification</string>
+    <string name="compat_notify_required_title">Activer les notifications</string>
+    <string name="compat_notify_required_hint">Le mode notification affiche le minuteur en direct ainsi que Pause et Arrêter dans le volet de notifications. Activez les notifications et le canal de contrôle dans les paramètres système.</string>
 </resources>

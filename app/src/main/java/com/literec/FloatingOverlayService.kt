@@ -23,20 +23,27 @@ class FloatingOverlayService : Service() {
     companion object {
         private const val CHANNEL = "floating_controls"
         private const val NOTIFICATION_ID = 3
+        @Volatile var isRunning = false
+            private set
+        @Volatile private var activeInstance: FloatingOverlayService? = null
 
         fun enable(context: Context): Boolean {
             val prefs = Prefs(context)
-            if (!Settings.canDrawOverlays(context)) return false
-            prefs.controlMode = ControlModePolicy.MODE_FLOATING
+            if (!ControlModePolicy.isFloatingAllowed(prefs.controlMode) || !Settings.canDrawOverlays(context)) {
+                disable(context)
+                return false
+            }
             prefs.persistentOverlay = true
             return try {
                 if (Platform.startForegroundService(context, Intent(context, FloatingOverlayService::class.java)) == null) {
                     throw IllegalStateException("Floating overlay service is unavailable")
                 }
+                isRunning = true
                 RecState.post()
                 true
             } catch (_: RuntimeException) {
                 prefs.persistentOverlay = false
+                isRunning = false
                 RecState.post()
                 false
             }
@@ -44,7 +51,9 @@ class FloatingOverlayService : Service() {
 
         fun disable(context: Context) {
             Prefs(context).persistentOverlay = false
-            context.stopService(Intent(context, FloatingOverlayService::class.java))
+            isRunning = false
+            activeInstance?.shutdownImmediately()
+            runCatching { context.stopService(Intent(context, FloatingOverlayService::class.java)) }
             RecState.post()
         }
     }
@@ -74,6 +83,7 @@ class FloatingOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         prefs = Prefs(this)
         notifications = getSystemService(NotificationManager::class.java)
         updateChannel()
@@ -103,14 +113,17 @@ class FloatingOverlayService : Service() {
                 Platform.promote(this, NOTIFICATION_ID, notification(notifiedBusy), type)
                 foreground = true
             }
-            if (!prefs.persistentOverlay || !ControlModePolicy.isFloatingAllowed(prefs.controlMode) ||
-                !Settings.canDrawOverlays(this)
-            ) {
+            if (!ControlModePolicy.isFloatingAllowed(prefs.controlMode) || !Settings.canDrawOverlays(this)) {
                 prefs.persistentOverlay = false
+                isRunning = false
+                panel?.dismiss()
+                panel = null
                 RecState.post()
                 stopSelf(startId)
                 return START_NOT_STICKY
             }
+            prefs.persistentOverlay = true
+            isRunning = true
             if (panel == null) {
                 showPanel()
             }
@@ -123,6 +136,7 @@ class FloatingOverlayService : Service() {
         } catch (e: RuntimeException) {
             Log.w("LiteRec", "Could not start the floating controls", e)
             prefs.persistentOverlay = false
+            isRunning = false
             RecState.post()
             Ui.toast(this, getString(R.string.glass_overlay_start_failed))
             stopSelf(startId)
@@ -143,7 +157,10 @@ class FloatingOverlayService : Service() {
                 )
             },
             { send(RecorderService.ACTION_STOP) },
-            { disable(this) },
+            {
+                prefs.controlMode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN
+                disable(this)
+            },
             ::recoverPanel
         )
         panel = dock
@@ -158,7 +175,7 @@ class FloatingOverlayService : Service() {
         }
         recoveryAttempted = true
         main.postDelayed({
-            if (panel != null || !prefs.persistentOverlay) return@postDelayed
+            if (panel != null || !ControlModePolicy.isFloatingAllowed(prefs.controlMode)) return@postDelayed
             if (!Settings.canDrawOverlays(this)) {
                 disable(this)
                 return@postDelayed
@@ -224,13 +241,30 @@ class FloatingOverlayService : Service() {
             .build()
     }
 
+    private fun shutdownImmediately() {
+        isRunning = false
+        main.removeCallbacksAndMessages(null)
+        panel?.dismiss()
+        panel = null
+        if (foreground) {
+            foreground = false
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        }
+        runCatching { stopSelf() }
+    }
+
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
+        isRunning = false
         RecState.listeners.remove(listener)
         appOps?.stopWatchingMode(permissionListener)
         main.removeCallbacksAndMessages(null)
         panel?.dismiss()
         panel = null
-        if (foreground) stopForeground(STOP_FOREGROUND_REMOVE)
+        if (foreground) {
+            foreground = false
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
         super.onDestroy()
     }
 }

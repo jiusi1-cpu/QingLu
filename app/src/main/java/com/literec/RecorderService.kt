@@ -50,7 +50,6 @@ class RecorderService : Service() {
         const val X_CONSENT_AT = "consent_at"
         const val X_SKIP_COUNTDOWN = "skip_countdown"
         const val X_FROM_NOTIFICATION = "from_notification"
-        private const val CH_REC = "rec"
         private const val ID_REC = 1
         private const val POST_CONSENT_DELAY_MS = 400L
     }
@@ -111,6 +110,25 @@ class RecorderService : Service() {
             main.postDelayed(this, StorageGuardPolicy.POLL_INTERVAL_MS)
         }
     }
+    private val notificationTick = object : Runnable {
+        override fun run() {
+            if (destroyed || RecState.s != RecState.S.RECORDING) return
+            notifyRec()
+            val elapsed = activeElapsedMs()
+            main.postDelayed(this, (1_000L - elapsed % 1_000L).coerceAtLeast(200L))
+        }
+    }
+
+    private fun activeElapsedMs(): Long =
+        (engine?.playbackElapsedMs() ?: RecState.elapsed()).coerceAtLeast(0L)
+
+    private fun scheduleNotificationTick() {
+        main.removeCallbacks(notificationTick)
+        if (!destroyed && RecState.s == RecState.S.RECORDING) {
+            val elapsed = activeElapsedMs()
+            main.postDelayed(notificationTick, (1_000L - elapsed % 1_000L).coerceAtLeast(200L))
+        }
+    }
 
     private fun checkAndHandleLowStorage(): Boolean {
         if (RecState.s != RecState.S.RECORDING && RecState.s != RecState.S.PAUSED) return false
@@ -163,7 +181,7 @@ class RecorderService : Service() {
 
     private fun updateChannel() {
         notificationLocales = resources.configuration.locales
-        Platform.lowPriorityChannel(this, CH_REC, getText(R.string.rec_status_recording))
+        Platform.ensureRecordingControlChannel(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -220,6 +238,14 @@ class RecorderService : Service() {
         }
         if (Platform.legacyStorage && !Platform.granted(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
             abort(getString(R.string.compat_storage_required))
+            return
+        }
+        if (ControlModePolicy.shouldBlockStartForMissingNotification(
+                prefs.controlMode,
+                Platform.isNotificationControlReady(this)
+            )
+        ) {
+            abort(getString(R.string.compat_notify_required_hint))
             return
         }
         if (!(projecting || srcMic)) {
@@ -398,6 +424,7 @@ class RecorderService : Service() {
         syncSessionOverlay()
         RecState.post()
         notifyRec()
+        scheduleNotificationTick()
         main.postDelayed(storageCheck, StorageGuardPolicy.POLL_INTERVAL_MS)
     }
 
@@ -425,11 +452,14 @@ class RecorderService : Service() {
     }
 
     private fun syncSessionOverlay() {
+        if (!ControlModePolicy.isFloatingAllowed(prefs.controlMode) && FloatingOverlayService.isRunning) {
+            FloatingOverlayService.disable(this)
+        }
         val wantOverlay = !destroyed &&
             RecState.s != RecState.S.IDLE &&
             ControlModePolicy.shouldShowSessionOverlay(
                 controlMode = prefs.controlMode,
-                persistentOverlayActive = prefs.persistentOverlay,
+                persistentOverlayActive = FloatingOverlayService.isRunning,
                 canDrawOverlays = Settings.canDrawOverlays(this)
             )
         if (wantOverlay) {
@@ -544,6 +574,7 @@ class RecorderService : Service() {
         } else return
         RecState.post()
         notifyRec()
+        scheduleNotificationTick()
     }
 
     private fun stopRecording(updateNotification: Boolean = true) {
@@ -568,6 +599,7 @@ class RecorderService : Service() {
         RecState.s = RecState.S.SAVING
         perf?.mark(RecordingPerf.Phase.SAVING)
         RecState.post()
+        main.removeCallbacks(notificationTick)
         if (updateNotification) notifyRec()
         main.removeCallbacks(storageCheck)
         unregisterSafetyReceiver()
@@ -695,6 +727,7 @@ class RecorderService : Service() {
     private fun cleanup() {
         try {
             cancelPendingResume()
+            main.removeCallbacks(notificationTick)
             main.removeCallbacks(storageCheck)
             unregisterSafetyReceiver()
             dismissSessionOverlay()
@@ -741,6 +774,7 @@ class RecorderService : Service() {
         try {
             RecState.listeners.remove(overlaySyncListener)
             cancelPendingResume()
+            main.removeCallbacks(notificationTick)
             dismissSessionOverlay()
             stopRecording(updateNotification = false)
             main.removeCallbacks(storageCheck)
@@ -762,7 +796,6 @@ class RecorderService : Service() {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
 
-    @Suppress("DEPRECATION")
     private fun recNotification(): Notification {
         val s = RecState.s
         val actions = ControlModePolicy.actionsForState(s)
@@ -771,39 +804,35 @@ class RecorderService : Service() {
             if (srcSys) getText(R.string.rec_source_device) else null,
             if (srcMic) getText(R.string.rec_source_mic) else null
         ).joinToString(" + ")
-        val title = when (s) {
-            RecState.S.COUNTDOWN -> if (RecState.countdown > 0)
-                getString(R.string.monitor_countdown, RecState.countdown) else getText(R.string.monitor_wait)
-            RecState.S.PAUSED -> getString(
-                R.string.monitor_detail_pair,
-                getString(R.string.monitor_paused),
-                Ui.fmtTime(RecState.elapsed())
-            )
-            RecState.S.SAVING -> getText(R.string.monitor_saving)
-            else -> getText(R.string.rec_status_recording)
+        val elapsedMs = activeElapsedMs()
+        val countdownText = if (RecState.countdown > 0) {
+            getString(R.string.monitor_countdown, RecState.countdown)
+        } else {
+            getText(R.string.monitor_wait)
         }
+        val title = ControlModePolicy.formatNotificationTitle(
+            state = s,
+            elapsedMs = elapsedMs,
+            recordingLabel = getText(R.string.rec_status_recording),
+            pausedLabel = getText(R.string.monitor_paused),
+            savingLabel = getText(R.string.monitor_saving),
+            waitLabel = getText(R.string.monitor_wait),
+            countdownSeconds = RecState.countdown,
+            countdownLabel = countdownText
+        )
         val open = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val b = Platform.notification(this, CH_REC)
+        val b = Platform.recordingControlNotification(this)
             .setSmallIcon(R.drawable.ic_notif)
             .setContentTitle(title)
             .setContentText(what)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setContentIntent(open)
-        if (!actions.timerFrozen) {
-            b.setShowWhen(true).setUsesChronometer(true).setWhen(System.currentTimeMillis() - RecState.elapsed())
-        } else {
-            b.setShowWhen(false)
-        }
         if (actions.showPause) {
             b.addAction(Notification.Action.Builder(0, getText(R.string.action_pause), svc(ACTION_PAUSE, 1)).build())
-        }
-        if (s == RecState.S.RECORDING && srcScreen) {
-            b.addAction(Notification.Action.Builder(0, getString(R.string.monitor_mark), svc(ACTION_MARK, 4)).build())
         }
         if (actions.showResume) {
             b.addAction(
@@ -816,6 +845,9 @@ class RecorderService : Service() {
         }
         if (actions.showStop) {
             b.addAction(Notification.Action.Builder(0, getText(R.string.monitor_stop), svc(ACTION_STOP, 3)).build())
+        }
+        if (s == RecState.S.RECORDING && srcScreen) {
+            b.addAction(Notification.Action.Builder(0, getString(R.string.monitor_mark), svc(ACTION_MARK, 4)).build())
         }
         return b.build()
     }

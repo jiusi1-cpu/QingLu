@@ -18,17 +18,20 @@ import android.provider.Settings
 import android.view.View
 import android.widget.Button
 import android.widget.PopupMenu
-import android.widget.Switch
 import android.widget.TextView
 
 class MainActivity : Activity() {
     private companion object {
-        const val OVERLAY_NOTIFICATION_REQUEST = 43
+        const val NOTIFICATION_MODE_REQUEST = 44
     }
 
     private val frameRates = DeviceRecordingCapabilities.FPS_PRESETS
     private val bitrates = DeviceRecordingCapabilities.BITRATE_PRESETS_MBPS
     private val resolutions = DeviceRecordingCapabilities.RESOLUTION_PRESETS
+    private val controlModes = listOf(
+        ControlModePolicy.MODE_FLOATING,
+        ControlModePolicy.MODE_NOTIFICATION_HIDDEN
+    )
     private val hevcCaps by lazy { Caps.video(Caps.HEVC) }
     private val avcCaps by lazy { Caps.video(Caps.AVC) }
     private val microphoneIndex = if (Platform.playbackCapture) 1 else 0
@@ -44,13 +47,13 @@ class MainActivity : Activity() {
     private lateinit var fps: GlassSegmentedControl
     private lateinit var bitrate: GlassSegmentedControl
     private lateinit var audio: GlassSegmentedControl
-    private lateinit var overlayToggle: Switch
+    private lateinit var controlMode: GlassSegmentedControl
     private lateinit var segments: List<GlassSegmentedControl>
     private lateinit var pressable: List<View>
 
     private var requestedSize = 0 to 0
     private var awaitingOverlayGrant = false
-    private var syncingToggle = false
+    private var pendingStartAfterNotifyGrant = false
     private var resumed = false
     private var displayedTarget = ""
     private var displayedResolution = ""
@@ -72,9 +75,15 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         awaitingOverlayGrant = savedInstanceState?.getBoolean("overlayGrant") == true
+        pendingStartAfterNotifyGrant = savedInstanceState?.getBoolean("pendingStartAfterNotify") == true
         Ui.edgeToEdge(window)
         setContentView(R.layout.activity_monitor)
-        Ui.applyInsets(findViewById(R.id.monitor_scroll), 0, findViewById(R.id.monitor_root))
+        Ui.applyInsets(
+            findViewById(R.id.monitor_scroll),
+            0,
+            findViewById(R.id.monitor_root),
+            extraTop = Ui.dp(this, 8)
+        )
         showInstalledVersion()
 
         aurora = findViewById(R.id.aurora_background)
@@ -87,8 +96,8 @@ class MainActivity : Activity() {
         fps = findViewById(R.id.monitor_fps_group)
         bitrate = findViewById(R.id.monitor_bitrate_group)
         audio = findViewById(R.id.monitor_audio_group)
-        overlayToggle = findViewById(R.id.monitor_overlay_toggle)
-        segments = listOf(resolution, fps, bitrate, audio)
+        controlMode = findViewById(R.id.monitor_control_mode_group)
+        segments = listOf(resolution, fps, bitrate, audio, controlMode)
         applyGlass()
         bindSegments()
 
@@ -102,21 +111,9 @@ class MainActivity : Activity() {
                 send(RecorderService.ACTION_MARK)
             }
         }
-        overlayToggle.setOnCheckedChangeListener { view, checked ->
-            if (!syncingToggle) {
-                GlassMotion.tick(view)
-                if (checked) {
-                    prefs.controlMode = ControlModePolicy.MODE_FLOATING
-                    requestOverlay()
-                } else {
-                    FloatingOverlayService.disable(this)
-                }
-                synchronizeToggle()
-            }
-        }
         val more = findViewById<View>(R.id.monitor_more)
         more.setOnClickListener { showMenu(it) }
-        pressable = listOf(record, mark, overlayToggle, more)
+        pressable = listOf(record, mark, more)
         for (view in pressable) GlassMotion.attach(view, { resumed })
     }
 
@@ -174,16 +171,18 @@ class MainActivity : Activity() {
             }
         }
 
+        syncControlModeSelection()
         val allowed = Settings.canDrawOverlays(this)
-        if (!ControlModePolicy.isFloatingAllowed(prefs.controlMode)) {
-            awaitingOverlayGrant = false
-            if (prefs.persistentOverlay) FloatingOverlayService.disable(this)
-        } else if (awaitingOverlayGrant) {
-            awaitingOverlayGrant = false
-            if (allowed) requestOverlay()
-        } else if (prefs.persistentOverlay) {
-            if (allowed) enableOverlay()
-            else FloatingOverlayService.disable(this)
+        val directive = ControlModePolicy.resolveModeSelection(
+            controlMode = prefs.controlMode,
+            canDrawOverlays = allowed,
+            fromUser = false
+        )
+        awaitingOverlayGrant = false
+        if (directive.stopAllOverlays) {
+            FloatingOverlayService.disable(this)
+        } else if (directive.enablePersistentOverlay) {
+            enableOverlay()
         }
         render()
     }
@@ -231,6 +230,7 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean("overlayGrant", awaitingOverlayGrant)
+        outState.putBoolean("pendingStartAfterNotify", pendingStartAfterNotifyGrant)
     }
 
     private fun bindSegments() {
@@ -256,6 +256,10 @@ class MainActivity : Activity() {
         val audioOptions = if (Platform.playbackCapture) listOf(R.string.monitor_audio_internal, R.string.monitor_audio_dual)
             else listOf(R.string.compat_audio_mic, R.string.compat_audio_mute)
         audio.setOptions(audioOptions.map(::getText), false)
+        controlMode.setOptions(
+            listOf(R.string.monitor_control_floating, R.string.monitor_control_notification).map(::getText),
+            false
+        )
         resolution.onSelectionChanged = {
             prefs.resolution = resolutions[it]
             syncCapabilitiesAndSelections(animateDowngrade = true)
@@ -264,6 +268,7 @@ class MainActivity : Activity() {
         fps.onSelectionChanged = { prefs.fps = frameRates[it]; render(animateSummary = true) }
         bitrate.onSelectionChanged = { prefs.bitrateMbps = bitrates[it]; render(animateSummary = true) }
         audio.onSelectionChanged = { prefs.mic = it == microphoneIndex }
+        controlMode.onSelectionChanged = { applyControlMode(controlModes[it], fromUser = true) }
     }
 
     private fun syncCapabilitiesAndSelections(animateDowngrade: Boolean) {
@@ -320,6 +325,14 @@ class MainActivity : Activity() {
     private fun recordOrStop() {
         when (RecState.s) {
             RecState.S.IDLE -> if (!RecState.consentInFlight) {
+                if (ControlModePolicy.shouldBlockStartForMissingNotification(
+                        prefs.controlMode,
+                        Platform.isNotificationControlReady(this)
+                    )
+                ) {
+                    ensureNotificationControl(startAfterGrant = true)
+                    return
+                }
                 startActivity(ProjectionTrampolineActivity.intent(this, skipCountdown = false))
             }
             RecState.S.COUNTDOWN, RecState.S.RECORDING, RecState.S.PAUSED -> send(RecorderService.ACTION_STOP)
@@ -331,40 +344,63 @@ class MainActivity : Activity() {
         startService(Intent(this, RecorderService::class.java).setAction(action))
     }
 
-    private fun requestOverlay() {
-        if (!Settings.canDrawOverlays(this)) {
-            AlertDialog.Builder(this)
-                .setTitle(R.string.glass_overlay_setting)
-                .setMessage(R.string.glass_overlay_permission_hint)
-                .setPositiveButton(R.string.compat_system_settings) { _, _ ->
-                    awaitingOverlayGrant = Platform.openSettings(this, Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
-            return
+    private fun applyControlMode(mode: Int, fromUser: Boolean) {
+        prefs.controlMode = mode
+        val directive = ControlModePolicy.resolveModeSelection(
+            controlMode = mode,
+            canDrawOverlays = Settings.canDrawOverlays(this),
+            fromUser = fromUser
+        )
+        if (directive.stopAllOverlays) {
+            awaitingOverlayGrant = false
+            FloatingOverlayService.disable(this)
         }
-        if (Build.VERSION.SDK_INT < 33 || prefs.notificationsConsidered || !Platform.notificationsMissing(this)) {
+        if (directive.enablePersistentOverlay) {
             enableOverlay()
-            return
         }
+        if (directive.promptOverlayPermission) {
+            promptOverlayPermission()
+        }
+        if (directive.checkNotificationPermission) {
+            ensureNotificationControl(startAfterGrant = false)
+        }
+    }
+
+    private fun promptOverlayPermission() {
         AlertDialog.Builder(this)
-            .setTitle(R.string.compat_permissions)
-            .setMessage(R.string.compat_notify_hint)
-            .setPositiveButton(R.string.compat_allow) { _, _ ->
-                prefs.notificationsConsidered = true
-                try { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), OVERLAY_NOTIFICATION_REQUEST) }
-                catch (_: RuntimeException) { enableOverlay() }
+            .setTitle(R.string.glass_overlay_setting)
+            .setMessage(R.string.glass_overlay_permission_hint)
+            .setPositiveButton(R.string.compat_system_settings) { _, _ ->
+                awaitingOverlayGrant = Platform.openSettings(this, Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
             }
-            .setNeutralButton(R.string.compat_system_settings) { _, _ ->
-                prefs.notificationsConsidered = true
-                enableOverlay()
-                Platform.openSettings(this, Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-            }
-            .setNegativeButton(R.string.compat_enable_without_notification) { _, _ ->
-                prefs.notificationsConsidered = true
-                enableOverlay()
-            }
+            .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    private fun ensureNotificationControl(startAfterGrant: Boolean): Boolean {
+        return when (Platform.evaluateNotificationControl(this, prefs)) {
+            ControlModePolicy.NotificationCheckAction.READY -> true
+            ControlModePolicy.NotificationCheckAction.REQUEST_RUNTIME_PERMISSION -> {
+                pendingStartAfterNotifyGrant = startAfterGrant
+                prefs.notificationsConsidered = true
+                prefs.notificationPermissionRequested = true
+                try {
+                    requestPermissions(
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        NOTIFICATION_MODE_REQUEST
+                    )
+                } catch (_: RuntimeException) {
+                    pendingStartAfterNotifyGrant = false
+                    Platform.showNotificationRequiredDialog(this)
+                }
+                false
+            }
+            ControlModePolicy.NotificationCheckAction.OPEN_NOTIFICATION_SETTINGS -> {
+                pendingStartAfterNotifyGrant = false
+                Platform.showNotificationRequiredDialog(this)
+                false
+            }
+        }
     }
 
     private fun enableOverlay() {
@@ -373,10 +409,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun synchronizeToggle() {
-        syncingToggle = true
-        overlayToggle.isChecked = prefs.persistentOverlay
-        syncingToggle = false
+    private fun syncControlModeSelection() {
+        val index = if (prefs.controlMode == ControlModePolicy.MODE_NOTIFICATION_HIDDEN) 1 else 0
+        controlMode.setSelection(index, animate = false)
     }
 
     private fun showMenu(anchor: View) {
@@ -411,7 +446,7 @@ class MainActivity : Activity() {
         val idle = state == RecState.S.IDLE
         val canConfigure = idle && !RecState.consentInFlight
         for (segment in segments) segment.setInteractionEnabled(canConfigure)
-        synchronizeToggle()
+        syncControlModeSelection()
 
         record.isEnabled = !RecState.consentInFlight && state != RecState.S.SAVING
         val action = when (state) {
@@ -499,6 +534,16 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == OVERLAY_NOTIFICATION_REQUEST && Settings.canDrawOverlays(this)) enableOverlay()
+        if (requestCode == NOTIFICATION_MODE_REQUEST) {
+            val shouldStart = pendingStartAfterNotifyGrant
+            pendingStartAfterNotifyGrant = false
+            if (Platform.isNotificationControlReady(this)) {
+                if (shouldStart && RecState.s == RecState.S.IDLE && !RecState.consentInFlight) {
+                    startActivity(ProjectionTrampolineActivity.intent(this, skipCountdown = false))
+                }
+            } else if (!ControlModePolicy.isFloatingAllowed(prefs.controlMode)) {
+                Platform.showNotificationRequiredDialog(this)
+            }
+        }
     }
 }

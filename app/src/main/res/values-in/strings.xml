@@ -199,4 +199,9 @@
     <string name="rec_low_storage_saved">Penyimpanan di bawah 500 MB · %1$s</string>
     <string name="rec_low_storage_stopped">Penyimpanan di bawah 500 MB. Perekaman dihentikan.</string>
     <string name="dot_saved_segments">%1$s (%2$d bagian)</string>
+    <string name="monitor_control_mode">Mode kontrol</string>
+    <string name="monitor_control_floating">Mengambang</string>
+    <string name="monitor_control_notification">Notifikasi</string>
+    <string name="compat_notify_required_title">Aktifkan izin notifikasi</string>
+    <string name="compat_notify_required_hint">Mode notifikasi menampilkan timer langsung serta tombol Jeda dan Hentikan di panel notifikasi. Aktifkan notifikasi dan saluran kontrol perekaman di setelan sistem.</string>
 </resources>

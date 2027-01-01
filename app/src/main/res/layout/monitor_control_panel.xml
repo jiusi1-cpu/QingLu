@@ -78,24 +78,18 @@
         android:layout_marginTop="8dp"
         android:background="@drawable/bg_glass_track" />
 
-    <Switch
-        android:id="@+id/monitor_overlay_toggle"
+    <TextView
+        style="@style/MonitorLabel"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="14dp"
-        android:minHeight="48dp"
-        android:background="@drawable/bg_glass_touch"
-        android:gravity="center_vertical"
-        android:paddingStart="10dp"
-        android:paddingEnd="10dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="8dp"
-        android:splitTrack="false"
-        android:switchMinWidth="44dp"
-        android:switchPadding="12dp"
-        android:text="@string/glass_overlay_setting"
-        android:textColor="@color/monitor_text"
-        android:textSize="14sp"
-        android:thumb="@drawable/thumb_glass_toggle"
-        android:track="@drawable/track_glass_toggle" />
+        android:layout_marginTop="18dp"
+        android:labelFor="@+id/monitor_control_mode_group"
+        android:text="@string/monitor_control_mode" />
+
+    <com.literec.GlassSegmentedControl
+        android:id="@id/monitor_control_mode_group"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_glass_track" />
 </LinearLayout>

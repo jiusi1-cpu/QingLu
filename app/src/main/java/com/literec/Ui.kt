@@ -111,19 +111,20 @@ object Ui {
     }
 
     @Suppress("DEPRECATION")
-    fun applyInsets(v: View, pad: Int, edgeToEdgeRoot: View? = null) {
-        v.setPadding(pad, pad, pad, pad)
+    fun applyInsets(v: View, pad: Int, edgeToEdgeRoot: View? = null, extraTop: Int = 0) {
+        val topPad = pad + extraTop
+        v.setPadding(pad, topPad, pad, pad)
         if (edgeToEdgeRoot == null && Build.VERSION.SDK_INT < 35) return
         val host = edgeToEdgeRoot ?: v
         host.setOnApplyWindowInsetsListener { _, w ->
             if (Build.VERSION.SDK_INT >= 30) {
                 val safe = w.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                v.setPadding(pad + safe.left, pad + safe.top, pad + safe.right, pad + safe.bottom)
+                v.setPadding(pad + safe.left, topPad + safe.top, pad + safe.right, pad + safe.bottom)
             } else {
                 val cutout = if (Build.VERSION.SDK_INT >= 28) w.displayCutout else null
                 v.setPadding(
                     pad + maxOf(w.systemWindowInsetLeft, if (Build.VERSION.SDK_INT >= 28) cutout?.safeInsetLeft ?: 0 else 0),
-                    pad + maxOf(w.systemWindowInsetTop, if (Build.VERSION.SDK_INT >= 28) cutout?.safeInsetTop ?: 0 else 0),
+                    topPad + maxOf(w.systemWindowInsetTop, if (Build.VERSION.SDK_INT >= 28) cutout?.safeInsetTop ?: 0 else 0),
                     pad + maxOf(w.systemWindowInsetRight, if (Build.VERSION.SDK_INT >= 28) cutout?.safeInsetRight ?: 0 else 0),
                     pad + maxOf(w.systemWindowInsetBottom, if (Build.VERSION.SDK_INT >= 28) cutout?.safeInsetBottom ?: 0 else 0)
                 )

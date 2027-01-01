@@ -199,4 +199,9 @@
     <string name="rec_low_storage_saved">Menos de 500 MB livres · %1$s</string>
     <string name="rec_low_storage_stopped">Menos de 500 MB livres. Gravação encerrada.</string>
     <string name="dot_saved_segments">%1$s (%2$d partes)</string>
+    <string name="monitor_control_mode">Modo de controle</string>
+    <string name="monitor_control_floating">Flutuante</string>
+    <string name="monitor_control_notification">Notificação</string>
+    <string name="compat_notify_required_title">Ativar notificações</string>
+    <string name="compat_notify_required_hint">O modo de notificação exibe o cronômetro ao vivo e os botões Pausar e Parar na cortina de notificações. Ative as notificações e o canal de controle nas configurações do sistema.</string>
 </resources>

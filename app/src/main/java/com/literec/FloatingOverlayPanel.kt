@@ -161,7 +161,7 @@ internal class FloatingOverlayPanel(
                 return true
             }
         }
-        root.onHold = hideOverlay
+        root.onHold = { if (state == RecState.S.IDLE) hideOverlay() }
         root.onEngage = {
             if (state == RecState.S.IDLE) {
                 handler.removeCallbacks(idleDim)

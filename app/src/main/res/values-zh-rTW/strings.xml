@@ -28,7 +28,7 @@
     <string name="monitor_mark_line">%1$s - 精華片段 %2$d</string>
     <string name="tile_label">錄製</string>
     <string name="tile_stop">停止錄製</string>
-    <string name="glass_overlay_setting">常駐懸浮球</string>
+    <string name="glass_overlay_setting">懸浮窗控制</string>
     <string name="glass_overlay_start">開始螢幕錄製</string>
     <string name="glass_overlay_hide">關閉懸浮球</string>
     <string name="glass_overlay_notification">輕錄懸浮球</string>
@@ -64,7 +64,7 @@
     <string name="gate_audio_omitted">音訊無法使用，將僅錄製畫面。</string>
     <string name="gate_saved_partial">錄製中斷 · %1$s</string>
     <string name="gate_saved_default">已儲存至預設資料夾 · %1$s</string>
-    <string name="rec_status_recording">錄製中</string>
+    <string name="rec_status_recording">正在錄製</string>
     <string name="rec_source_screen">畫面</string>
     <string name="rec_source_device">系統音訊</string>
     <string name="rec_source_mic">麥克風</string>
@@ -199,4 +199,9 @@
     <string name="rec_low_storage_saved">儲存空間不足 500 MB · %1$s</string>
     <string name="rec_low_storage_stopped">儲存空間不足 500 MB，已停止錄製。</string>
     <string name="dot_saved_segments">%1$s（共 %2$d 段）</string>
+    <string name="monitor_control_mode">控制方式</string>
+    <string name="monitor_control_floating">懸浮窗</string>
+    <string name="monitor_control_notification">通知欄</string>
+    <string name="compat_notify_required_title">需要開啟通知權限</string>
+    <string name="compat_notify_required_hint">通知欄模式需要在下拉通知欄中顯示即時計時與暫停、停止按鈕。請在系統通知設定中開啟通知及錄製控制頻道。</string>
 </resources>

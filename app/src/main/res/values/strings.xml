@@ -232,4 +232,9 @@
     <string name="rec_low_storage_saved">Storage below 500 MB · %1$s</string>
     <string name="rec_low_storage_stopped">Storage below 500 MB. Recording stopped.</string>
     <string name="dot_saved_segments">%1$s · Parts: %2$d</string>
+    <string name="monitor_control_mode">Control mode</string>
+    <string name="monitor_control_floating">Floating</string>
+    <string name="monitor_control_notification">Notification</string>
+    <string name="compat_notify_required_title">Turn on notifications</string>
+    <string name="compat_notify_required_hint">Notification mode shows the live timer, Pause, and Stop controls in the notification shade. Enable notifications and the recording control channel in system settings.</string>
 </resources>

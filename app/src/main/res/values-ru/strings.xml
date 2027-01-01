@@ -199,4 +199,9 @@
     <string name="rec_low_storage_saved">Свободно менее 500 МБ · %1$s</string>
     <string name="rec_low_storage_stopped">Свободно менее 500 МБ. Запись остановлена.</string>
     <string name="dot_saved_segments">%1$s (%2$d ч.)</string>
+    <string name="monitor_control_mode">Режим управления</string>
+    <string name="monitor_control_floating">Плавающее</string>
+    <string name="monitor_control_notification">Уведомление</string>
+    <string name="compat_notify_required_title">Включите уведомления</string>
+    <string name="compat_notify_required_hint">В режиме уведомлений таймер и кнопки «Пауза» и «Стоп» отображаются в шторке уведомлений. Включите уведомления и канал управления записью в настройках системы.</string>
 </resources>

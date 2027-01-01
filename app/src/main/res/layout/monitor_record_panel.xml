@@ -7,7 +7,9 @@
     android:gravity="center"
     android:minHeight="@dimen/monitor_panel_height"
     android:orientation="vertical"
-    android:padding="@dimen/monitor_panel_inset">
+    android:paddingHorizontal="@dimen/monitor_panel_inset"
+    android:paddingTop="26dp"
+    android:paddingBottom="@dimen/monitor_panel_inset">
 
     <TextView
         android:id="@+id/monitor_quality"
@@ -15,7 +17,9 @@
         android:layout_height="wrap_content"
         android:fontFamily="monospace"
         android:gravity="center"
-        android:includeFontPadding="false"
+        android:includeFontPadding="true"
+        android:paddingTop="4dp"
+        android:paddingBottom="2dp"
         android:textColor="@color/monitor_text"
         android:textSize="@dimen/monitor_profile_text" />
 
@@ -23,10 +27,10 @@
         android:id="@+id/monitor_detail"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="9dp"
+        android:layout_marginTop="7dp"
         android:fontFamily="monospace"
         android:gravity="center"
-        android:includeFontPadding="false"
+        android:includeFontPadding="true"
         android:textColor="@color/monitor_muted"
         android:textSize="13sp" />
 

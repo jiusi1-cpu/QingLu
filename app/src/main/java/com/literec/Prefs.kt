@@ -52,6 +52,7 @@ class Prefs(ctx: Context) {
     var pattern by P("pattern", "REC_{date}_{time}")
     var persistentOverlay by P("persistent_overlay", false)
     var notificationsConsidered by P("notifications_considered", false)
+    var notificationPermissionRequested by P("notification_permission_requested", false)
     var overlayConsidered by P("overlay_considered", false)
     var controlMode by P("control_mode", ControlModePolicy.MODE_FLOATING)
     var autoSplitMode by P("auto_split_mode", SegmentSplitPolicy.MODE_SIZE_3_5_GB)

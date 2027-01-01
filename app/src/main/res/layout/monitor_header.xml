@@ -11,8 +11,9 @@
         android:layout_marginStart="2dp"
         android:alpha="0.48"
         android:fontFamily="monospace"
-        android:includeFontPadding="false"
+        android:includeFontPadding="true"
         android:letterSpacing="0.08"
+        android:paddingVertical="2dp"
         android:textColor="@color/monitor_text"
         android:textSize="11sp" />
 

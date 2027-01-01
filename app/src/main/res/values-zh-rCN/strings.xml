@@ -28,7 +28,7 @@
     <string name="monitor_mark_line">%1$s - 高光时刻 %2$d</string>
     <string name="tile_label">录制</string>
     <string name="tile_stop">停止录制</string>
-    <string name="glass_overlay_setting">常驻悬浮球</string>
+    <string name="glass_overlay_setting">悬浮窗控制</string>
     <string name="glass_overlay_start">开始录屏</string>
     <string name="glass_overlay_hide">关闭悬浮球</string>
     <string name="glass_overlay_notification">轻录悬浮球</string>
@@ -64,7 +64,7 @@
     <string name="gate_audio_omitted">音频不可用，将仅录制画面。</string>
     <string name="gate_saved_partial">录制中断 · %1$s</string>
     <string name="gate_saved_default">已保存到默认目录 · %1$s</string>
-    <string name="rec_status_recording">录制中</string>
+    <string name="rec_status_recording">正在录制</string>
     <string name="rec_source_screen">画面</string>
     <string name="rec_source_device">系统声音</string>
     <string name="rec_source_mic">麦克风</string>
@@ -199,4 +199,9 @@
     <string name="rec_low_storage_saved">存储空间不足 500 MB · %1$s</string>
     <string name="rec_low_storage_stopped">存储空间不足 500 MB，已停止录制。</string>
     <string name="dot_saved_segments">%1$s（共 %2$d 段）</string>
+    <string name="monitor_control_mode">控制方式</string>
+    <string name="monitor_control_floating">悬浮窗</string>
+    <string name="monitor_control_notification">通知栏</string>
+    <string name="compat_notify_required_title">需要开启通知权限</string>
+    <string name="compat_notify_required_hint">通知栏模式需要在下拉通知栏中显示实时计时与暂停、停止按钮。请在系统通知设置中开启通知及录制控制方式通知渠道。</string>
 </resources>

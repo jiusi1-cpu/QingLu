@@ -1,5 +1,6 @@
 package com.literec
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationManager
@@ -23,17 +24,20 @@ import kotlin.math.min
 class SettingsActivity : Activity() {
     companion object {
         const val RC_TREE = 51
+        const val RC_NOTIFICATION = 52
     }
 
     private lateinit var p: Prefs
     private lateinit var box: LinearLayout
     private var awaitingDndGrant = false
+    private var awaitingOverlayGrant = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Ui.init(this)
         p = Prefs(this)
         awaitingDndGrant = savedInstanceState?.getBoolean("awaitingDndGrant") == true
+        awaitingOverlayGrant = savedInstanceState?.getBoolean("awaitingOverlayGrant") == true
         box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         Ui.applyInsets(box, Ui.dp(this, 16))
         val sv = ScrollView(this)
@@ -44,6 +48,7 @@ class SettingsActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean("awaitingDndGrant", awaitingDndGrant)
+        outState.putBoolean("awaitingOverlayGrant", awaitingOverlayGrant)
     }
 
     override fun onResume() {
@@ -56,6 +61,12 @@ class SettingsActivity : Activity() {
             }
         } else if (p.autoDnd && nm?.isNotificationPolicyAccessGranted != true) {
             p.autoDnd = false
+        }
+        if (awaitingOverlayGrant) {
+            awaitingOverlayGrant = false
+            if (ControlModePolicy.isFloatingAllowed(p.controlMode) && Settings.canDrawOverlays(this)) {
+                FloatingOverlayService.enable(this)
+            }
         }
         render()
     }
@@ -222,11 +233,38 @@ class SettingsActivity : Activity() {
             p.controlMode
         ) { mode ->
             p.controlMode = mode
-            if (mode == ControlModePolicy.MODE_NOTIFICATION_HIDDEN) {
+            val directive = ControlModePolicy.resolveModeSelection(
+                controlMode = mode,
+                canDrawOverlays = Settings.canDrawOverlays(this),
+                fromUser = true
+            )
+            if (directive.stopAllOverlays) {
+                awaitingOverlayGrant = false
                 FloatingOverlayService.disable(this)
-            } else if (!Settings.canDrawOverlays(this)) {
+            }
+            if (directive.enablePersistentOverlay) {
+                FloatingOverlayService.enable(this)
+            }
+            if (directive.promptOverlayPermission) {
                 p.overlayConsidered = true
-                Platform.openSettings(this, Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                awaitingOverlayGrant = Platform.openSettings(this, Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+            }
+            if (directive.checkNotificationPermission) {
+                when (Platform.evaluateNotificationControl(this, p)) {
+                    ControlModePolicy.NotificationCheckAction.READY -> Unit
+                    ControlModePolicy.NotificationCheckAction.REQUEST_RUNTIME_PERMISSION -> {
+                        p.notificationsConsidered = true
+                        p.notificationPermissionRequested = true
+                        try {
+                            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), RC_NOTIFICATION)
+                        } catch (_: RuntimeException) {
+                            Platform.showNotificationRequiredDialog(this)
+                        }
+                    }
+                    ControlModePolicy.NotificationCheckAction.OPEN_NOTIFICATION_SETTINGS -> {
+                        Platform.showNotificationRequiredDialog(this)
+                    }
+                }
             }
         }
         row(getString(R.string.settings_delay), delayLabel(p.countdown) + "\n" + getString(R.string.settings_delay_hint)) { pickDelay() }
@@ -365,5 +403,14 @@ class SettingsActivity : Activity() {
         releaseOldTree(u)
         p.tree = u.toString()
         render()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == RC_NOTIFICATION && !ControlModePolicy.isFloatingAllowed(p.controlMode) &&
+            !Platform.isNotificationControlReady(this)
+        ) {
+            Platform.showNotificationRequiredDialog(this)
+        }
     }
 }
