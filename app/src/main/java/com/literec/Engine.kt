@@ -18,7 +18,6 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
 
 /** One capture session, with independent codec callback threads and a single MP4 writer. */
 class Engine internal constructor(
@@ -33,14 +32,15 @@ class Engine internal constructor(
     class Cfg(
         val screen: Boolean, val sys: Boolean, val mic: Boolean,
         val cands: List<Caps.Cand>, val dpi: Int,
-        val rate: Int, val audioBps: Int, val sysGain: Int, val micGain: Int
+        val rate: Int, val audioBps: Int, val sysGain: Int, val micGain: Int,
+        val splitMode: Int = SegmentSplitPolicy.MODE_OFF,
+        val nextSegmentMuxer: (() -> android.media.MediaMuxer)? = null,
+        val onStorageCheckNeeded: () -> Unit = {}
     )
 
-    private class PauseState(val sinceUs: Long = -1, val removedUs: Long = 0, val resumedUs: Long = 0)
-
-    @Volatile private var pauseState = PauseState()
+    private val timeline = RecordingTimeline()
+    private val displayLock = Any()
     @Volatile private var closing = false
-    @Volatile private var recordStartUs = 0L
     private val stopped = AtomicBoolean(false)
     private val errored = AtomicBoolean(false)
     private var lastSyncRequestNs = 0L
@@ -73,12 +73,28 @@ class Engine internal constructor(
         }
     }
 
+    val finalSegmentSaved: Boolean
+        get() = ::muxer.isInitialized && muxer.finalSegmentSaved
+
     fun start(shouldStart: () -> Boolean = { true }) {
         val hasAudio = cfg.sys || cfg.mic
-        muxer = SafeMuxer(out::newMuxer, cfg.screen, hasAudio, {
-            capture?.disable()
-            onAudioOmitted()
-        }, onFirstPrimarySample, perf) {
+        muxer = SafeMuxer(
+            newMuxer = out::newMuxer,
+            videoRequired = cfg.screen,
+            audioRequested = hasAudio,
+            onAudioOmitted = {
+                capture?.disable()
+                onAudioOmitted()
+            },
+            onFirstPrimarySample = onFirstPrimarySample,
+            perf = perf,
+            splitMode = cfg.splitMode,
+            nextSegmentMuxer = cfg.nextSegmentMuxer,
+            onRequestVideoSync = {
+                videoHandler?.post { videoCodec?.let { requestSyncFrame(it, force = true) } }
+            },
+            onBytesWrittenCheck = { cfg.onStorageCheckNeeded() }
+        ) {
             fail("Couldn't write to the file ($it)")
         }
         try {
@@ -99,15 +115,21 @@ class Engine internal constructor(
                 try { prepareAudio() } catch (e: Exception) { omitAudio(e) }
             }
             requireActive(shouldStart)
-            recordStartUs = nowUs()
+            timeline.start(nowUs())
             muxer.startClock(chosenBitrate)
             if (cfg.screen) {
                 requireActive(shouldStart)
                 val profile = checkNotNull(chosen)
-                display = checkNotNull(checkNotNull(projection).createVirtualDisplay(
+                val createdDisplay = checkNotNull(checkNotNull(projection).createVirtualDisplay(
                     "QingLu", profile.w, profile.h, cfg.dpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null
                 )) { "Screen capture returned no display" }
+                synchronized(displayLock) {
+                    display = createdDisplay
+                    if (timeline.isPaused) {
+                        try { createdDisplay.surface = null } catch (_: RuntimeException) { }
+                    }
+                }
             }
             requireActive(shouldStart)
             val input = capture
@@ -128,15 +150,21 @@ class Engine internal constructor(
     }
 
     fun pause() {
-        val state = pauseState
-        if (state.sinceUs < 0) pauseState = PauseState(nowUs(), state.removedUs, state.resumedUs)
+        if (!timeline.pause(nowUs())) return
+        synchronized(displayLock) {
+            if (!closing) {
+                try { display?.surface = null } catch (_: RuntimeException) { }
+            }
+        }
     }
 
     fun resume() {
-        val state = pauseState
-        if (state.sinceUs < 0) return
-        val now = nowUs()
-        pauseState = PauseState(removedUs = state.removedUs + now - state.sinceUs, resumedUs = now)
+        if (!timeline.resume(nowUs())) return
+        synchronized(displayLock) {
+            if (!closing) {
+                try { display?.surface = surface } catch (_: RuntimeException) { }
+            }
+        }
         videoHandler?.post { videoCodec?.let { requestSyncFrame(it, force = true) } }
     }
 
@@ -145,9 +173,13 @@ class Engine internal constructor(
     private fun closeSession(): Boolean {
         closing = true
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
-        val hadDisplay = display != null
-        try { display?.release() } catch (_: RuntimeException) { }
-        display = null
+        val activeDisplay = synchronized(displayLock) {
+            val current = display
+            display = null
+            current
+        }
+        val hadDisplay = activeDisplay != null
+        try { activeDisplay?.release() } catch (_: RuntimeException) { }
         capture?.endInput()
         if (hadDisplay) {
             videoHandler?.post {
@@ -199,16 +231,7 @@ class Engine internal constructor(
 
     private fun nowUs() = System.nanoTime() / 1_000L
 
-    private fun adjust(rawUs: Long, state: PauseState = pauseState): Long {
-        if (state.sinceUs >= 0 || rawUs < state.resumedUs) return -1L
-        return (rawUs - recordStartUs - state.removedUs).coerceAtLeast(0L)
-    }
-
-    fun elapsedUs(): Long {
-        val state = pauseState
-        val end = if (state.sinceUs >= 0) state.sinceUs else nowUs()
-        return (end - recordStartUs - state.removedUs).coerceAtLeast(0L)
-    }
+    fun elapsedUs(): Long = timeline.elapsedActiveUs(nowUs())
 
     fun fileOriginUs(): Long = muxer.firstPtsUs
 
@@ -269,7 +292,12 @@ class Engine internal constructor(
     }
 
     private fun prepareAudio() {
-        val input = RecordingAudio(cfg, projection, { adjust(it) }, onError = ::audioFailed)
+        val input = RecordingAudio(
+            cfg,
+            projection,
+            { endUs, frames, rate -> timeline.mapAudioPts(endUs, frames, rate) },
+            onError = ::audioFailed
+        )
         capture = input
         input.prepare()
         val thread = HandlerThread("QingLuAudioCodec").also { it.start() }
@@ -303,7 +331,7 @@ class Engine internal constructor(
 
     // Call only on the video callback handler, after returning any outstanding output slot.
     private fun requestSyncFrame(codec: MediaCodec, force: Boolean = false) {
-        if (closing || pauseState.sinceUs >= 0) return
+        if (closing || timeline.isPaused) return
         val now = System.nanoTime()
         if (!force && now - lastSyncRequestNs < 500_000_000L) return
         lastSyncRequestNs = now
@@ -316,8 +344,6 @@ class Engine internal constructor(
         private val input: RecordingAudio? = null
     ) : MediaCodec.Callback() {
         private val stats = if (video) perf?.video else perf?.audio
-        private var skewUs = Long.MIN_VALUE
-        private var keyFromResumeUs = 0L
         private fun active(codec: MediaCodec) = codec === (if (video) videoCodec else audioCodec)
 
         override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
@@ -329,20 +355,12 @@ class Engine internal constructor(
         }
 
         private fun timestamp(info: MediaCodec.BufferInfo): Long {
-            if (!video) return info.presentationTimeUs
-            val raw = info.presentationTimeUs
-            if (skewUs == Long.MIN_VALUE) {
-                val difference = raw - nowUs()
-                skewUs = if (abs(difference) > 2_000_000L) difference else 0L
+            if (!video) return timeline.filterEncodedAudioOutputPts(info.presentationTimeUs)
+            val isKeyFrame = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+            val pts = timeline.mapVideoPts(info.presentationTimeUs, nowUs(), isKeyFrame)
+            if (pts >= 0L) {
+                stats?.observeVideoPts(pts, 0L, checkNotNull(chosen).fps)
             }
-            val state = pauseState
-            val pts = adjust(raw - skewUs, state)
-            if (pts < 0) return pts
-            if (state.resumedUs != keyFromResumeUs) {
-                if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) == 0) return -1L
-                keyFromResumeUs = state.resumedUs
-            }
-            stats?.observeVideoPts(pts, state.resumedUs, checkNotNull(chosen).fps)
             return pts
         }
 
@@ -358,7 +376,10 @@ class Engine internal constructor(
                         if (pts >= 0) {
                             val bytes = checkNotNull(codec.getOutputBuffer(index))
                             requestKey = muxer.write(video, bytes, info, pts)
-                        } else if (stats != null) stats.timelineFiltered++
+                        } else {
+                            if (stats != null) stats.timelineFiltered++
+                            if (video && !timeline.isPaused) requestKey = true
+                        }
                     }
                 } finally {
                     codec.releaseOutputBuffer(index, false)

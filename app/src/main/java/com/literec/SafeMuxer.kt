@@ -17,6 +17,10 @@ class SafeMuxer internal constructor(
     private val onAudioOmitted: () -> Unit,
     private val onFirstPrimarySample: () -> Unit = {},
     private val perf: RecordingPerf? = null,
+    private val splitMode: Int = SegmentSplitPolicy.MODE_OFF,
+    private val nextSegmentMuxer: (() -> MediaMuxer)? = null,
+    private val onRequestVideoSync: () -> Unit = {},
+    private val onBytesWrittenCheck: (Long) -> Unit = {},
     private val onFailure: (String) -> Unit
 ) {
     private companion object {
@@ -45,8 +49,18 @@ class SafeMuxer internal constructor(
     private val sampleInfo = MediaCodec.BufferInfo()
     private var started = false
     private var saved = false
+    private var completedSegmentsSaved = false
+    private var firstPrimaryReported = false
     private var audioOmissionReported = false
     private var firstVideoNs = 0L
+    private var segmentNumber = 1
+    private var segmentRotateNs = 0L
+    private var segmentFirstPtsUs = -1L
+    private var segmentOriginPtsUs = 0L
+    private var currentSegmentBytes = 0L
+    private var totalWrittenBytes = 0L
+    private var lastCheckedBytes = 0L
+    private var pendingSplit = false
 
     // Keep the prediction chain intact. Only a successfully queued keyframe ends recovery.
     private var waitingForVideoKey = true
@@ -136,7 +150,7 @@ class SafeMuxer internal constructor(
         var muxer: MediaMuxer? = null
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-            val output = newMuxer()
+            var output = newMuxer()
             muxer = output
             while (!failed) {
                 reportAudioOmission()
@@ -157,10 +171,30 @@ class SafeMuxer internal constructor(
                 if (video == null && audioSample == null) {
                     if (closing) break
                     LockSupport.park()
-                } else if (video != null && (audioSample == null || video.ptsUs <= audioSample.ptsUs)) {
-                    writeSample(output, VIDEO, checkNotNull(videos), video)
                 } else {
-                    writeSample(output, AUDIO, checkNotNull(sound), checkNotNull(audioSample))
+                    val pickVideo = video != null && (audioSample == null || video.ptsUs <= audioSample.ptsUs)
+                    val track = if (pickVideo) VIDEO else AUDIO
+                    val sample = if (pickVideo) checkNotNull(video) else checkNotNull(audioSample)
+                    val isKeyFrame = (sample.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                    if (started && nextSegmentMuxer != null && !closing &&
+                        SegmentSplitPolicy.shouldCommitSplitAtSample(
+                            pendingSplit = pendingSplit,
+                            videoRequired = videoRequired,
+                            isVideoTrack = track == VIDEO,
+                            isKeyFrame = isKeyFrame
+                        )
+                    ) {
+                        closeMuxer(output)
+                        muxer = null
+                        if (failed) break
+                        if (saved) completedSegmentsSaved = true
+                        resetSegmentState(nextSegmentOriginPtsUs = sample.ptsUs)
+                        output = checkNotNull(nextSegmentMuxer).invoke()
+                        muxer = output
+                        continue
+                    }
+                    val pool = if (pickVideo) checkNotNull(videos) else checkNotNull(sound)
+                    writeSample(output, track, pool, sample)
                 }
             }
         } catch (e: Exception) {
@@ -174,11 +208,30 @@ class SafeMuxer internal constructor(
         }
     }
 
+    private fun resetSegmentState(nextSegmentOriginPtsUs: Long) {
+        started = false
+        saved = false
+        pendingSplit = false
+        segmentNumber++
+        segmentRotateNs = System.nanoTime()
+        segmentFirstPtsUs = nextSegmentOriginPtsUs
+        segmentOriginPtsUs = nextSegmentOriginPtsUs
+        currentSegmentBytes = 0L
+        firstVideoNs = 0L
+        index[VIDEO] = -1
+        index[AUDIO] = -1
+        writes[VIDEO] = 0L
+        writes[AUDIO] = 0L
+        last[VIDEO] = -1L
+        last[AUDIO] = -1L
+    }
+
     private fun startOrWait(muxer: MediaMuxer): Long {
         val now = System.nanoTime()
         val videoReady = videoPool?.peek() != null
         val audioReady = audioPool?.peek() != null
         if (!(if (videoRequired) videoReady else audioReady)) {
+            if (segmentNumber > 1) return Long.MAX_VALUE
             val start = captureStartedNs
             if (start == 0L || closing) return Long.MAX_VALUE
             val left = FIRST_SAMPLE_TIMEOUT_NS - (now - start)
@@ -186,13 +239,22 @@ class SafeMuxer internal constructor(
             return left
         }
 
-        if (videoRequired && audioRequested && !audioReady && audio.get() == AUDIO_PENDING) {
+        val audioState = audio.get()
+        if (videoRequired && audioRequested && !audioReady && audioState == AUDIO_PENDING) {
             if (firstVideoNs == 0L) firstVideoNs = now
             val left = AUDIO_GRACE_NS - (now - firstVideoNs)
             if (!closing && left > 0L) return left
             audio.compareAndSet(AUDIO_PENDING, AUDIO_OMITTED)
+        } else if (segmentNumber > 1 && videoRequired && audioState == AUDIO_COMMITTED && !audioReady) {
+            val left = AUDIO_GRACE_NS - (now - segmentRotateNs)
+            if (!closing && left > 0L) return left
         }
-        val keepAudio = audioReady && audio.compareAndSet(AUDIO_PENDING, AUDIO_COMMITTED)
+
+        val keepAudio = when (audio.get()) {
+            AUDIO_PENDING -> audioReady && audio.compareAndSet(AUDIO_PENDING, AUDIO_COMMITTED)
+            AUDIO_COMMITTED -> audioReady
+            else -> false
+        }
         if (videoRequired) index[VIDEO] = muxer.addTrack(checkNotNull(videoFormat.get()))
         if (keepAudio) index[AUDIO] = muxer.addTrack(checkNotNull(audioFormat.get()))
         muxer.start()
@@ -212,7 +274,13 @@ class SafeMuxer internal constructor(
     private fun writeSample(muxer: MediaMuxer, track: Int, pool: EncodedSamplePool, sample: EncodedSamplePool.Sample) {
         try {
             if (index[track] < 0) return
-            val time = maxOf(sample.ptsUs, last[track] + 1)
+            if (segmentFirstPtsUs < 0L) segmentFirstPtsUs = sample.ptsUs
+            val rebasedPts = if (segmentNumber > 1) {
+                (sample.ptsUs - segmentOriginPtsUs).coerceAtLeast(0L)
+            } else {
+                sample.ptsUs
+            }
+            val time = maxOf(rebasedPts, last[track] + 1)
             sampleInfo.set(sample.offset, sample.size, time, sample.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME)
             val bytes = pool.buffer(sample)
             val stats = if (track == VIDEO) perf?.video else perf?.audio
@@ -222,12 +290,30 @@ class SafeMuxer internal constructor(
             } finally {
                 if (stats != null) stats.maxWriteNs = maxOf(stats.maxWriteNs, System.nanoTime() - startNs)
             }
-            val firstPrimarySample = track == primary && writes[track] == 0L
-            if (writes[VIDEO] + writes[AUDIO] == 0L || time < firstPtsUs) firstPtsUs = time
+            val firstPrimarySample = !firstPrimaryReported && track == primary && writes[track] == 0L
+            if (segmentNumber == 1 && (writes[VIDEO] + writes[AUDIO] == 0L || time < firstPtsUs)) {
+                firstPtsUs = time
+            }
             writes[track]++
+            currentSegmentBytes += sample.size.toLong()
+            totalWrittenBytes += sample.size.toLong()
             if (stats != null) stats.writtenSamples++
             last[track] = time
-            if (firstPrimarySample) onFirstPrimarySample()
+            if (firstPrimarySample) {
+                firstPrimaryReported = true
+                onFirstPrimarySample()
+            }
+            if (StorageGuardPolicy.shouldPollAfterWrite(lastCheckedBytes, totalWrittenBytes)) {
+                lastCheckedBytes = totalWrittenBytes
+                onBytesWrittenCheck(totalWrittenBytes)
+            }
+            val segmentDurationUs = (sample.ptsUs - segmentFirstPtsUs).coerceAtLeast(0L)
+            if (nextSegmentMuxer != null && !pendingSplit && !closing &&
+                SegmentSplitPolicy.shouldRequestSplit(splitMode, currentSegmentBytes, segmentDurationUs)
+            ) {
+                pendingSplit = true
+                onRequestVideoSync()
+            }
         } finally {
             pool.recycle(sample)
         }
@@ -280,6 +366,8 @@ class SafeMuxer internal constructor(
             try { writer.join() } catch (_: InterruptedException) { interrupted = true }
         }
         if (interrupted) Thread.currentThread().interrupt()
-        return saved
+        return saved || (completedSegmentsSaved && !failed)
     }
+    val finalSegmentSaved: Boolean
+        get() = saved
 }

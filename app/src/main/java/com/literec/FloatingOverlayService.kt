@@ -27,6 +27,7 @@ class FloatingOverlayService : Service() {
         fun enable(context: Context): Boolean {
             val prefs = Prefs(context)
             if (!Settings.canDrawOverlays(context)) return false
+            prefs.controlMode = ControlModePolicy.MODE_FLOATING
             prefs.persistentOverlay = true
             return try {
                 if (Platform.startForegroundService(context, Intent(context, FloatingOverlayService::class.java)) == null) {
@@ -102,7 +103,9 @@ class FloatingOverlayService : Service() {
                 Platform.promote(this, NOTIFICATION_ID, notification(notifiedBusy), type)
                 foreground = true
             }
-            if (!prefs.persistentOverlay || !Settings.canDrawOverlays(this)) {
+            if (!prefs.persistentOverlay || !ControlModePolicy.isFloatingAllowed(prefs.controlMode) ||
+                !Settings.canDrawOverlays(this)
+            ) {
                 prefs.persistentOverlay = false
                 RecState.post()
                 stopSelf(startId)
@@ -130,7 +133,15 @@ class FloatingOverlayService : Service() {
 
     private fun showPanel() {
         val dock = FloatingOverlayPanel(
-            this, prefs, ::requestProjection,
+            this,
+            prefs,
+            ::requestProjection,
+            {
+                send(
+                    if (RecState.s == RecState.S.PAUSED) RecorderService.ACTION_RESUME
+                    else RecorderService.ACTION_PAUSE
+                )
+            },
             { send(RecorderService.ACTION_STOP) },
             { disable(this) },
             ::recoverPanel
@@ -183,6 +194,10 @@ class FloatingOverlayService : Service() {
     }
 
     private fun refresh() {
+        if (!ControlModePolicy.isFloatingAllowed(prefs.controlMode)) {
+            disable(this)
+            return
+        }
         panel?.render()
         val busy = RecState.s != RecState.S.IDLE
         if (foreground && busy != notifiedBusy) {

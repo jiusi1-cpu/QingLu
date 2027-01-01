@@ -21,7 +21,7 @@ internal class RecordingAudio(
     private val timestamps: Timestamps,
     private val onError: (String) -> Unit
 ) {
-    fun interface Timestamps { fun fileTime(rawUs: Long): Long }
+    fun interface Timestamps { fun audioPts(captureEndUs: Long, frames: Int, sampleRate: Int): Long }
 
     companion object {
         const val CHUNK = 1024
@@ -146,10 +146,7 @@ internal class RecordingAudio(
         val frameBytes = channels * 2
         val source = checkNotNull(playback ?: microphone)
         val gain = if (cfg.sys) cfg.sysGain else cfg.micGain
-        var framesWritten = 0L
-        var baseUs = 0L
         var endPts = 0L
-        var timelineOffset = Long.MIN_VALUE
         val pace = ReadPace()
         try {
             prioritizeAudio()
@@ -166,7 +163,6 @@ internal class RecordingAudio(
                         return
                     }
                     if (!pace.await(framesPerRead)) continue
-                    val begin = nowUs()
                     buffer.clear()
                     val count = if (dual) readAndMix(source, buffer, framesPerRead) else
                         source.read(buffer, framesPerRead * frameBytes, AudioRecord.READ_NON_BLOCKING)
@@ -178,21 +174,11 @@ internal class RecordingAudio(
                     val frames = count / frameBytes
                     if (frames == 0) continue
                     val end = nowUs()
-                    val mappedStart = timestamps.fileTime(minOf(begin, end - micros(frames.toLong())))
-                    val mappedEnd = timestamps.fileTime(end)
-                    if (mappedStart < 0 || mappedEnd < 0) continue
-                    val offset = end - mappedEnd
-                    if (timelineOffset != offset) {
-                        val nominalStart = mappedEnd - micros(frames.toLong())
-                        baseUs = maxOf(endPts, nominalStart)
-                        framesWritten = 0L
-                        timelineOffset = offset
-                    }
+                    val pts = timestamps.audioPts(end, frames, cfg.rate)
+                    if (pts < 0L) continue
                     if (!dual && gain != 100) applyGain(buffer, frames * channels, gain)
-                    val pts = baseUs + micros(framesWritten)
                     codec.queueInputBuffer(index, 0, frames * frameBytes, pts, 0)
-                    framesWritten += frames
-                    endPts = baseUs + micros(framesWritten)
+                    endPts = pts + micros(frames.toLong())
                     break
                 }
             }

@@ -156,7 +156,10 @@ object Outputs {
     }
 
     internal fun create(ctx: Context, p: Prefs, video: Boolean, perf: RecordingPerf?): Output =
-        createNamed(ctx, p, video, fileName(p, video), p.tree.isNotEmpty(), keepOriginal = true, perf = perf)
+        createForBase(ctx, p, video, fileName(p, video), perf)
+
+    internal fun createForBase(ctx: Context, p: Prefs, video: Boolean, base: String, perf: RecordingPerf?): Output =
+        createNamed(ctx, p, video, base, p.tree.isNotEmpty(), keepOriginal = true, perf = perf)
 
     /** [useTree] = put the file in the custom folder (if one is set), otherwise in the default folders. */
     fun createNamed(ctx: Context, p: Prefs, video: Boolean, base: String, useTree: Boolean): Output =

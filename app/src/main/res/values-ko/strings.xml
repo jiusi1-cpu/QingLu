@@ -184,4 +184,19 @@
     <string name="editor_keep_editing">계속 편집</string>
     <string name="rec_hardware_encoder_unavailable">사용할 수 있는 하드웨어 비디오 인코더가 없습니다. 해상도를 낮추거나 오디오만 녹음하세요.</string>
     <string name="monitor_capability_hint">기기 최대 · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
+    <string name="settings_control_mode">녹화 제어 방식</string>
+    <string name="settings_control_floating">플로팅 캡슐</string>
+    <string name="settings_control_notification">알림창 (녹화 중 플로팅 숨김)</string>
+    <string name="compat_overlay_optional_hint">다른 앱 위에 표시 권한을 허용하면 화면 가장자리에 미니 타이머 캡슐을 표시하며, 권한 없이 알림창 제어로 바로 녹화할 수도 있습니다.</string>
+    <string name="settings_auto_split">자동 분할 저장</string>
+    <string name="settings_split_3_5_gb">3.5 GB마다 분할 (기본값)</string>
+    <string name="settings_split_15_min">15분마다</string>
+    <string name="settings_split_30_min">30분마다</string>
+    <string name="settings_split_off">끔</string>
+    <string name="settings_auto_dnd">녹화 중 자동 방해 금지</string>
+    <string name="settings_auto_dnd_hint">녹화 시작 시 알림 팝업을 차단하고 종료 후 원래 상태로 복원합니다.</string>
+    <string name="settings_auto_dnd_permission_hint">녹화 중 알림을 차단하고 종료 후 복원하려면 시스템 설정에서 방해 금지 권한을 허용하세요.</string>
+    <string name="rec_low_storage_saved">저장 공간 500 MB 미만 · %1$s</string>
+    <string name="rec_low_storage_stopped">저장 공간이 500 MB 미만이어서 녹화를 중지했습니다.</string>
+    <string name="dot_saved_segments">%1$s (%2$d개 분할)</string>
 </resources>

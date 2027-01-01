@@ -52,6 +52,11 @@ class Prefs(ctx: Context) {
     var pattern by P("pattern", "REC_{date}_{time}")
     var persistentOverlay by P("persistent_overlay", false)
     var notificationsConsidered by P("notifications_considered", false)
+    var overlayConsidered by P("overlay_considered", false)
+    var controlMode by P("control_mode", ControlModePolicy.MODE_FLOATING)
+    var autoSplitMode by P("auto_split_mode", SegmentSplitPolicy.MODE_SIZE_3_5_GB)
+    var autoDnd by P("auto_dnd", false)
+    var dndRestoreFilter by P("dnd_restore_filter", -1)
 
     internal data class OverlayDock(
         val x: Int, val y: Int, val width: Int, val height: Int,

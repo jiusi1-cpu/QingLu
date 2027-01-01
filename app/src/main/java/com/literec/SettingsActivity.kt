@@ -2,6 +2,7 @@ package com.literec
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -26,11 +27,13 @@ class SettingsActivity : Activity() {
 
     private lateinit var p: Prefs
     private lateinit var box: LinearLayout
+    private var awaitingDndGrant = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Ui.init(this)
         p = Prefs(this)
+        awaitingDndGrant = savedInstanceState?.getBoolean("awaitingDndGrant") == true
         box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         Ui.applyInsets(box, Ui.dp(this, 16))
         val sv = ScrollView(this)
@@ -38,8 +41,22 @@ class SettingsActivity : Activity() {
         setContentView(sv)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("awaitingDndGrant", awaitingDndGrant)
+    }
+
     override fun onResume() {
         super.onResume()
+        val nm = getSystemService(NotificationManager::class.java)
+        if (awaitingDndGrant) {
+            awaitingDndGrant = false
+            if (nm?.isNotificationPolicyAccessGranted == true) {
+                p.autoDnd = true
+            }
+        } else if (p.autoDnd && nm?.isNotificationPolicyAccessGranted != true) {
+            p.autoDnd = false
+        }
         render()
     }
 
@@ -196,7 +213,47 @@ class SettingsActivity : Activity() {
         pickRow(getString(R.string.settings_mic_volume), gains, p.micGain) { p.micGain = it }
 
         header(getString(R.string.settings_start_stop))
+        pickRow(
+            getString(R.string.settings_control_mode),
+            listOf(
+                ControlModePolicy.MODE_FLOATING to getString(R.string.settings_control_floating),
+                ControlModePolicy.MODE_NOTIFICATION_HIDDEN to getString(R.string.settings_control_notification)
+            ),
+            p.controlMode
+        ) { mode ->
+            p.controlMode = mode
+            if (mode == ControlModePolicy.MODE_NOTIFICATION_HIDDEN) {
+                FloatingOverlayService.disable(this)
+            } else if (!Settings.canDrawOverlays(this)) {
+                p.overlayConsidered = true
+                Platform.openSettings(this, Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+            }
+        }
         row(getString(R.string.settings_delay), delayLabel(p.countdown) + "\n" + getString(R.string.settings_delay_hint)) { pickDelay() }
+        val nm = getSystemService(NotificationManager::class.java)
+        switchRow(
+            getString(R.string.settings_auto_dnd),
+            getString(R.string.settings_auto_dnd_hint),
+            p.autoDnd && nm?.isNotificationPolicyAccessGranted == true
+        ) { enabled ->
+            if (!enabled) {
+                p.autoDnd = false
+            } else if (nm?.isNotificationPolicyAccessGranted == true) {
+                p.autoDnd = true
+            } else {
+                p.autoDnd = false
+                render()
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.settings_auto_dnd)
+                    .setMessage(R.string.settings_auto_dnd_permission_hint)
+                    .setPositiveButton(R.string.compat_system_settings) { _, _ ->
+                        awaitingDndGrant = Platform.openSettings(this, Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                    }
+                    .setNegativeButton(R.string.monitor_cancel) { _, _ -> render() }
+                    .setOnCancelListener { render() }
+                    .show()
+            }
+        }
 
         header(getString(R.string.settings_capture_permission))
         if (Build.VERSION.SDK_INT >= 34) {
@@ -210,6 +267,16 @@ class SettingsActivity : Activity() {
         }
 
         header(getString(R.string.settings_files))
+        pickRow(
+            getString(R.string.settings_auto_split),
+            listOf(
+                SegmentSplitPolicy.MODE_SIZE_3_5_GB to getString(R.string.settings_split_3_5_gb),
+                SegmentSplitPolicy.MODE_DURATION_15_MIN to getString(R.string.settings_split_15_min),
+                SegmentSplitPolicy.MODE_DURATION_30_MIN to getString(R.string.settings_split_30_min),
+                SegmentSplitPolicy.MODE_OFF to getString(R.string.settings_split_off)
+            ),
+            p.autoSplitMode
+        ) { p.autoSplitMode = it }
         row(getString(R.string.settings_file_name), getString(R.string.settings_file_pattern, p.pattern)) { editPattern() }
         val loc = if (p.tree.isEmpty()) getString(R.string.settings_default_paths, Folders.VIDEO_REL, Folders.AUDIO_REL)
         else Folders.pretty(this, Uri.parse(p.tree))

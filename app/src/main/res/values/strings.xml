@@ -217,4 +217,19 @@
     <string name="editor_seek_forward_second" translatable="false">+1 s</string>
     <string name="rec_hardware_encoder_unavailable">No usable hardware video encoder. Try a lower resolution or record audio only.</string>
     <string name="monitor_capability_hint">Device max · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
+    <string name="settings_control_mode">Recording controls</string>
+    <string name="settings_control_floating">Floating capsule</string>
+    <string name="settings_control_notification">Notification shade (hide floating window)</string>
+    <string name="compat_overlay_optional_hint">Allow overlay permission to show the compact edge timer and pause capsule, or continue with notification controls.</string>
+    <string name="settings_auto_split">Auto-split recordings</string>
+    <string name="settings_split_3_5_gb">Every 3.5 GB (default)</string>
+    <string name="settings_split_15_min">Every 15 minutes</string>
+    <string name="settings_split_30_min">Every 30 minutes</string>
+    <string name="settings_split_off">Off</string>
+    <string name="settings_auto_dnd">Auto Do Not Disturb while recording</string>
+    <string name="settings_auto_dnd_hint">Block notification pop-ups during recording and restore when stopped.</string>
+    <string name="settings_auto_dnd_permission_hint">Grant Do Not Disturb access in system settings so QingLu can silence pop-ups while recording and restore afterward.</string>
+    <string name="rec_low_storage_saved">Storage below 500 MB · %1$s</string>
+    <string name="rec_low_storage_stopped">Storage below 500 MB. Recording stopped.</string>
+    <string name="dot_saved_segments">%1$s · Parts: %2$d</string>
 </resources>

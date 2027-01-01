@@ -184,4 +184,19 @@
     <string name="editor_keep_editing">編集を続ける</string>
     <string name="rec_hardware_encoder_unavailable">利用できるハードウェア動画エンコーダーがありません。解像度を下げるか、音声のみ録音してください。</string>
     <string name="monitor_capability_hint">端末上限 · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
+    <string name="settings_control_mode">録画コントロール方式</string>
+    <string name="settings_control_floating">フローティング（最小カプセル）</string>
+    <string name="settings_control_notification">通知欄（録画中はフローティング非表示）</string>
+    <string name="compat_overlay_optional_hint">オーバーレイ権限を許可すると画面端に最小タイマーカプセルを表示できます。そのまま通知欄で操作して録画を始めることもできます。</string>
+    <string name="settings_auto_split">自動分割保存</string>
+    <string name="settings_split_3_5_gb">3.5 GB ごとに分割（標準）</string>
+    <string name="settings_split_15_min">15 分ごと</string>
+    <string name="settings_split_30_min">30 分ごと</string>
+    <string name="settings_split_off">オフ</string>
+    <string name="settings_auto_dnd">録画中は自動でサイレントモード</string>
+    <string name="settings_auto_dnd_hint">録画開始時に通知ポップアップを抑止し、停止後に元の状態へ戻します。</string>
+    <string name="settings_auto_dnd_permission_hint">録画中の通知抑止と終了後の復元のために、システム設定で「サイレントモードへのアクセス」を許可してください。</string>
+    <string name="rec_low_storage_saved">空き容量が 500 MB 未満 · %1$s</string>
+    <string name="rec_low_storage_stopped">空き容量が 500 MB 未満のため録画を停止しました。</string>
+    <string name="dot_saved_segments">%1$s（全 %2$d 分割）</string>
 </resources>

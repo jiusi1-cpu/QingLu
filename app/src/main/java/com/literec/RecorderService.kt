@@ -23,11 +23,13 @@ import android.os.Looper
 import android.os.LocaleList
 import android.os.StatFs
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import java.io.FileDescriptor
 import java.io.PrintWriter
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -47,19 +49,41 @@ class RecorderService : Service() {
         const val X_DATA = "data"
         const val X_CONSENT_AT = "consent_at"
         const val X_SKIP_COUNTDOWN = "skip_countdown"
+        const val X_FROM_NOTIFICATION = "from_notification"
         private const val CH_REC = "rec"
         private const val ID_REC = 1
         private const val POST_CONSENT_DELAY_MS = 400L
-        private const val MIN_FREE = 60L * 1024 * 1024
+    }
+
+    internal data class PartResult(val output: Output, val ok: Boolean, val bytes: Long)
+
+    internal class SegmentSession(val baseName: String, first: Output) {
+        @Volatile var currentOutput: Output = first
+        var nextPartIndex = 2
+        val completedParts = CopyOnWriteArrayList<PartResult>()
+        val publishThreads = CopyOnWriteArrayList<Thread>()
+        @Volatile var lowStorageStopped = false
     }
 
     private val main = Handler(Looper.getMainLooper())
     private lateinit var prefs: Prefs
+    private lateinit var dndController: DndSessionController
     private var notificationLocales: LocaleList? = null
     private var projection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
     private var engine: Engine? = null
     private var output: Output? = null
+    private var segmentSession: SegmentSession? = null
+    private var sessionOverlay: FloatingOverlayPanel? = null
+    private var resumePending = false
+    private val deferredResume = Runnable {
+        resumePending = false
+        if (!destroyed && RecState.s == RecState.S.PAUSED) pause(false)
+    }
+    private val overlaySyncListener = Runnable {
+        syncSessionOverlay()
+        sessionOverlay?.render()
+    }
     private var lastStartId = 0
     private var destroyed = false
     private val highlightTimes = ArrayList<Long>()
@@ -83,16 +107,27 @@ class RecorderService : Service() {
     private val storageCheck = object : Runnable {
         override fun run() {
             if (RecState.s != RecState.S.RECORDING && RecState.s != RecState.S.PAUSED) return
-            try {
-                val free = output?.stagingFreeBytes()
-                    ?: StatFs(Environment.getExternalStorageDirectory().path).availableBytes
-                if (free < MIN_FREE) {
-                    Log.w("LiteRec", "Finalizing because storage is almost full")
-                    stopRecording()
-                    return
-                }
-            } catch (_: Exception) { }
-            main.postDelayed(this, 5000)
+            if (checkAndHandleLowStorage()) return
+            main.postDelayed(this, StorageGuardPolicy.POLL_INTERVAL_MS)
+        }
+    }
+
+    private fun checkAndHandleLowStorage(): Boolean {
+        if (RecState.s != RecState.S.RECORDING && RecState.s != RecState.S.PAUSED) return false
+        return try {
+            val currentOut = segmentSession?.currentOutput ?: output
+            val free = currentOut?.stagingFreeBytes()
+                ?: StatFs(Environment.getExternalStorageDirectory().path).availableBytes
+            if (StorageGuardPolicy.isLowStorage(free)) {
+                Log.w("QingLu", "Finalizing because free storage is below 500 MB ($free bytes)")
+                segmentSession?.lowStorageStopped = true
+                stopRecording()
+                true
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -101,6 +136,21 @@ class RecorderService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
+        dndController = DndSessionController(
+            gateway = object : DndSessionController.Gateway {
+                override fun isPolicyAccessGranted(): Boolean =
+                    getSystemService(NotificationManager::class.java)?.isNotificationPolicyAccessGranted == true
+                override fun getCurrentInterruptionFilter(): Int =
+                    getSystemService(NotificationManager::class.java)?.currentInterruptionFilter
+                        ?: DndSessionController.FILTER_UNKNOWN
+                override fun setInterruptionFilter(filter: Int) {
+                    getSystemService(NotificationManager::class.java)?.setInterruptionFilter(filter)
+                }
+            },
+            saveBackupFilter = { prefs.dndRestoreFilter = it },
+            clearBackupFilter = { prefs.dndRestoreFilter = -1 }
+        )
+        RecState.listeners.add(overlaySyncListener)
         updateChannel()
     }
 
@@ -128,8 +178,10 @@ class RecorderService : Service() {
                 }
             }
             ACTION_STOP -> stopRecording()
-            ACTION_PAUSE -> pause(true)
-            ACTION_RESUME -> pause(false)
+            ACTION_PAUSE -> { handlePauseCommand() }
+            ACTION_RESUME -> {
+                handleResumeCommand(intent.getBooleanExtra(X_FROM_NOTIFICATION, false))
+            }
             ACTION_MARK -> markHighlight()
             else -> Unit
         }
@@ -226,6 +278,8 @@ class RecorderService : Service() {
         else 0L
         RecState.countdown = n
         RecState.s = RecState.S.COUNTDOWN
+        dndController.onRecordingStart(prefs.autoDnd)
+        syncSessionOverlay()
         RecState.post()
         notifyRec()
         registerSafetyReceiver()
@@ -256,12 +310,19 @@ class RecorderService : Service() {
             val cands = if (srcScreen) Caps.candidates(this, prefs) else emptyList()
             if (wake.count == 0L) throw CancellationException()
             if (srcScreen && cands.isEmpty()) throw Caps.NoHardwareEncoder()
-            val out = Outputs.create(this, prefs, srcScreen, session.perf).also { prepared = it }
+            val baseName = Outputs.fileName(prefs, srcScreen)
+            val out = Outputs.createForBase(this, prefs, srcScreen, baseName, session.perf).also { prepared = it }
+            val segSession = SegmentSession(baseName, out)
             if (wake.count == 0L) throw CancellationException()
             val cfg = Engine.Cfg(
                 srcScreen, srcSys, srcMic, cands,
                 resources.displayMetrics.densityDpi,
-                prefs.sampleRate, prefs.audioKbps * 1000, prefs.sysGain, prefs.micGain
+                prefs.sampleRate, prefs.audioKbps * 1000, prefs.sysGain, prefs.micGain,
+                splitMode = prefs.autoSplitMode,
+                nextSegmentMuxer = { rotateSegmentOutput(segSession, session.perf) },
+                onStorageCheckNeeded = {
+                    main.post { if (activeStart === session) checkAndHandleLowStorage() }
+                }
             )
             val eng = Engine(cfg, capture, out, onAudioOmitted = {
                 main.post {
@@ -292,7 +353,8 @@ class RecorderService : Service() {
                     return@post
                 }
                 engine = eng
-                output = out
+                output = segSession.currentOutput
+                segmentSession = segSession
                 completeStart(session)
             }
         } catch (e: Throwable) {
@@ -333,9 +395,74 @@ class RecorderService : Service() {
             Ui.toast(this, getString(R.string.compat_video_adapted, chosen.label))
         }
         RecordingFeedback.started(this)
+        syncSessionOverlay()
         RecState.post()
         notifyRec()
-        main.postDelayed(storageCheck, 5000L)
+        main.postDelayed(storageCheck, StorageGuardPolicy.POLL_INTERVAL_MS)
+    }
+
+    private fun rotateSegmentOutput(segSession: SegmentSession, perf: RecordingPerf?): android.media.MediaMuxer {
+        val finishedOut = segSession.currentOutput
+        val nextBase = SegmentSplitPolicy.segmentBaseName(segSession.baseName, segSession.nextPartIndex++)
+        val nextOut = Outputs.createForBase(this, prefs, srcScreen, nextBase, perf)
+        segSession.currentOutput = nextOut
+        main.post { if (segmentSession === segSession) output = nextOut }
+        val publishJob = Thread({
+            val playable = runCatching { finishedOut.isPlayable() }.getOrDefault(false)
+            val size = if (playable) runCatching { finishedOut.sizeBytes() }.getOrDefault(-1L) else -1L
+            val publishedOk = try {
+                finishedOut.finish(playable)
+                playable
+            } catch (e: Exception) {
+                Log.w("QingLu", "Could not publish split segment", e)
+                false
+            }
+            segSession.completedParts.add(PartResult(finishedOut, publishedOk, size))
+        }, "rec-part-publish")
+        segSession.publishThreads.add(publishJob)
+        publishJob.start()
+        return nextOut.newMuxer()
+    }
+
+    private fun syncSessionOverlay() {
+        val wantOverlay = !destroyed &&
+            RecState.s != RecState.S.IDLE &&
+            ControlModePolicy.shouldShowSessionOverlay(
+                controlMode = prefs.controlMode,
+                persistentOverlayActive = prefs.persistentOverlay,
+                canDrawOverlays = Settings.canDrawOverlays(this)
+            )
+        if (wantOverlay) {
+            if (sessionOverlay == null) {
+                try {
+                    val panel = FloatingOverlayPanel(
+                        context = this,
+                        prefs = prefs,
+                        startRecording = {},
+                        togglePauseRecording = {
+                            if (RecState.s == RecState.S.PAUSED) handleResumeCommand(fromNotification = false)
+                            else handlePauseCommand()
+                        },
+                        stopRecording = { stopRecording(); true },
+                        hideOverlay = ::dismissSessionOverlay,
+                        onWindowLost = ::dismissSessionOverlay
+                    )
+                    sessionOverlay = panel
+                    panel.show()
+                } catch (e: RuntimeException) {
+                    Log.w("QingLu", "Could not open session overlay capsule", e)
+                    sessionOverlay = null
+                }
+            }
+        } else {
+            dismissSessionOverlay()
+        }
+    }
+
+    private fun dismissSessionOverlay() {
+        val panel = sessionOverlay ?: return
+        sessionOverlay = null
+        panel.dismiss()
     }
 
     @Suppress("DEPRECATION")
@@ -375,14 +502,43 @@ class RecorderService : Service() {
 
     // ------------------------------------------------------------ pause / stop
 
+    private fun cancelPendingResume() {
+        resumePending = false
+        main.removeCallbacks(deferredResume)
+    }
+
+    private fun handlePauseCommand(): Boolean {
+        cancelPendingResume()
+        if (RecState.s != RecState.S.RECORDING) return false
+        pause(true)
+        return true
+    }
+
+    private fun handleResumeCommand(fromNotification: Boolean): Boolean {
+        if (RecState.s != RecState.S.PAUSED) return false
+        val delayMs = ControlModePolicy.resumeDelayMs(fromNotification)
+        if (delayMs <= 0L) {
+            cancelPendingResume()
+            pause(false)
+            return true
+        }
+        if (!resumePending) {
+            resumePending = true
+            main.postDelayed(deferredResume, delayMs)
+        }
+        return true
+    }
+
     private fun pause(p: Boolean) {
         val e = engine ?: return
         if (p && RecState.s == RecState.S.RECORDING) {
             e.pause()
+            dndController.onPause()
             RecState.pauseTimer()
             RecState.s = RecState.S.PAUSED
         } else if (!p && RecState.s == RecState.S.PAUSED) {
             e.resume()
+            dndController.onResume()
             RecState.resumeTimer()
             RecState.s = RecState.S.RECORDING
         } else return
@@ -391,12 +547,18 @@ class RecorderService : Service() {
     }
 
     private fun stopRecording(updateNotification: Boolean = true) {
+        cancelPendingResume()
+        dndController.restore()
         val perf = activeStart?.perf
         when (RecState.s) {
             RecState.S.COUNTDOWN -> {
                 perf?.mark(RecordingPerf.Phase.STOP_REQUESTED)
                 activeStart?.wake?.countDown()
-                val pending = engine ?: return
+                val pending = engine
+                if (pending == null) {
+                    cleanup()
+                    return
+                }
                 RecState.beginTimer(pending.playbackElapsedMs())
             }
             RecState.S.RECORDING, RecState.S.PAUSED -> perf?.mark(RecordingPerf.Phase.STOP_REQUESTED)
@@ -415,78 +577,106 @@ class RecorderService : Service() {
         val durationMs = RecState.elapsed()
         val cancelled = activeStart?.wake?.count == 0L
         val eng = engine
-        val out = output
+        val segs = segmentSession
+        val out = segs?.currentOutput ?: output
         engine = null
         output = null
+        segmentSession = null
         val capture = projection
         val callback = projectionCallback
         projection = null
         projectionCallback = null
-        Thread({ finalizeRecording(eng, out, marks, durationMs, cancelled, capture, callback, perf) }, "rec-finish").start()
+        Thread({ finalizeRecording(eng, out, segs, marks, durationMs, cancelled, capture, callback, perf) }, "rec-finish").start()
     }
 
     private fun finalizeRecording(
-        eng: Engine?, out: Output?, marks: List<Long>, durationMs: Long, cancelled: Boolean,
-        capture: MediaProjection?, callback: MediaProjection.Callback?, perf: RecordingPerf?
+        eng: Engine?, out: Output?, segs: SegmentSession?, marks: List<Long>, durationMs: Long,
+        cancelled: Boolean, capture: MediaProjection?, callback: MediaProjection.Callback?, perf: RecordingPerf?
     ) {
-        val muxed = try {
-            eng?.stop() ?: false
-        } catch (e: Throwable) {
-            Log.w("LiteRec", "Could not finalize the muxer", e)
-            false
-        } finally {
-            releaseProjection(capture, callback)
-        }
-        val playable = muxed && out != null && runCatching { out.isPlayable() }.getOrDefault(false)
-        if (playable) perf?.mark(RecordingPerf.Phase.VERIFIED)
-        val bytes = if (playable) runCatching { out?.sizeBytes() ?: -1L }.getOrDefault(-1L)
-            else -1L
-        val ok = try {
-            out?.finish(playable)
-            if (playable) perf?.mark(RecordingPerf.Phase.PUBLISHED)
-            playable
-        } catch (e: Exception) {
-            Log.w("LiteRec", "Could not publish the recording", e)
-            false
-        }
-        val sidecarFailed = if (ok && out?.video == true && eng != null && marks.isNotEmpty()) {
-            val origin = eng.fileOriginUs()
-            val text = buildString {
-                marks.forEachIndexed { index, pts ->
-                    appendLine(getString(R.string.monitor_mark_line, Highlights.timecode(pts - origin), index + 1))
-                }
-            }
-            try {
-                out.writeHighlights(text)
+        try {
+            val muxed = try {
+                eng?.stop() ?: false
+            } catch (e: Throwable) {
+                Log.w("LiteRec", "Could not finalize the muxer", e)
                 false
+            } finally {
+                releaseProjection(capture, callback)
+            }
+            segs?.publishThreads?.forEach { job -> awaitCleanup { job.join() } }
+
+            val finalTailSaved = muxed && (eng == null || eng.finalSegmentSaved || segs == null || segs.completedParts.isEmpty())
+            val finalPlayable = finalTailSaved && out != null && runCatching { out.isPlayable() }.getOrDefault(false)
+            if (finalPlayable) perf?.mark(RecordingPerf.Phase.VERIFIED)
+            val finalBytes = if (finalPlayable) runCatching { out?.sizeBytes() ?: -1L }.getOrDefault(-1L) else -1L
+            val finalOk = try {
+                out?.finish(finalPlayable)
+                if (finalPlayable) perf?.mark(RecordingPerf.Phase.PUBLISHED)
+                finalPlayable
             } catch (e: Exception) {
-                Log.w("LiteRec", "Could not write highlight file", e)
-                true
+                Log.w("LiteRec", "Could not publish the recording", e)
+                false
             }
-        } else false
-        perf?.mark(RecordingPerf.Phase.SIDECAR)
-        val failed = eng?.failureMessage != null
-        main.post {
-            if (ok && out != null) {
-                RecState.lastUri = out.uri
-                RecState.lastName = out.name
-                RecState.lastVideo = out.video
-                val time = Ui.fmtTime(durationMs)
-                val feedback = if (bytes > 0L) getString(R.string.dot_saved_size, time, Ui.fmtSize(this, bytes))
-                    else getString(R.string.dot_saved_feedback, time)
-                val result = when {
-                    failed -> getString(R.string.gate_saved_partial, feedback)
-                    out.fellBack -> getString(R.string.gate_saved_default, feedback)
-                    else -> feedback
+
+            val allSavedParts = buildList {
+                segs?.completedParts?.filter { it.ok }?.let(::addAll)
+                if (finalOk && out != null) add(PartResult(out, true, finalBytes))
+            }
+            val primaryOut = allSavedParts.lastOrNull()?.output
+            val ok = allSavedParts.isNotEmpty()
+            val totalBytes = allSavedParts.sumOf { it.bytes.coerceAtLeast(0L) }
+            val anyFellBack = allSavedParts.any { it.output.fellBack }
+
+            val sidecarOut = allSavedParts.firstOrNull()?.output
+            val sidecarFailed = if (ok && sidecarOut?.video == true && eng != null && marks.isNotEmpty()) {
+                val origin = eng.fileOriginUs()
+                val text = buildString {
+                    marks.forEachIndexed { index, pts ->
+                        appendLine(getString(R.string.monitor_mark_line, Highlights.timecode(pts - origin), index + 1))
+                    }
                 }
-                val message = if (sidecarFailed) getString(R.string.dot_saved_marks_failed, result) else result
-                RecordingFeedback.saved(this)
-                Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
-            } else if (!cancelled || failed) {
-                Toast.makeText(applicationContext, getText(R.string.dot_recording_failed), Toast.LENGTH_SHORT).show()
+                try {
+                    sidecarOut.writeHighlights(text)
+                    false
+                } catch (e: Exception) {
+                    Log.w("LiteRec", "Could not write highlight file", e)
+                    true
+                }
+            } else false
+            perf?.mark(RecordingPerf.Phase.SIDECAR)
+            val failed = eng?.failureMessage != null
+            val lowStorage = segs?.lowStorageStopped == true
+            main.post {
+                if (ok && primaryOut != null) {
+                    RecState.lastUri = primaryOut.uri
+                    RecState.lastName = primaryOut.name
+                    RecState.lastVideo = primaryOut.video
+                    val time = Ui.fmtTime(durationMs)
+                    val baseFeedback = if (totalBytes > 0L) getString(R.string.dot_saved_size, time, Ui.fmtSize(this, totalBytes))
+                        else getString(R.string.dot_saved_feedback, time)
+                    val segmentedFeedback = if (allSavedParts.size > 1) {
+                        getString(R.string.dot_saved_segments, baseFeedback, allSavedParts.size)
+                    } else {
+                        baseFeedback
+                    }
+                    val result = when {
+                        lowStorage -> getString(R.string.rec_low_storage_saved, segmentedFeedback)
+                        failed -> getString(R.string.gate_saved_partial, segmentedFeedback)
+                        anyFellBack -> getString(R.string.gate_saved_default, segmentedFeedback)
+                        else -> segmentedFeedback
+                    }
+                    val message = if (sidecarFailed) getString(R.string.dot_saved_marks_failed, result) else result
+                    RecordingFeedback.saved(this)
+                    Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+                } else if (lowStorage) {
+                    Toast.makeText(applicationContext, getText(R.string.rec_low_storage_stopped), Toast.LENGTH_LONG).show()
+                } else if (!cancelled || failed) {
+                    Toast.makeText(applicationContext, getText(R.string.dot_recording_failed), Toast.LENGTH_SHORT).show()
+                }
+                reportPerf(perf)
+                cleanup()
             }
-            reportPerf(perf)
-            cleanup()
+        } finally {
+            dndController.restore()
         }
     }
 
@@ -503,22 +693,29 @@ class RecorderService : Service() {
     }
 
     private fun cleanup() {
-        main.removeCallbacks(storageCheck)
-        unregisterSafetyReceiver()
-        activeStart = null
-        engine = null
-        output = null
-        val finishedProjection = projection
-        val callback = projectionCallback
-        projection = null
-        projectionCallback = null
-        releaseProjection(finishedProjection, callback)
-        RecState.videoProfile = null
-        RecState.s = RecState.S.IDLE
-        RecState.post()
-        if (!destroyed) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelfResult(lastStartId)
+        try {
+            cancelPendingResume()
+            main.removeCallbacks(storageCheck)
+            unregisterSafetyReceiver()
+            dismissSessionOverlay()
+            activeStart = null
+            engine = null
+            output = null
+            segmentSession = null
+            val finishedProjection = projection
+            val callback = projectionCallback
+            projection = null
+            projectionCallback = null
+            releaseProjection(finishedProjection, callback)
+            RecState.videoProfile = null
+            RecState.s = RecState.S.IDLE
+            RecState.post()
+            if (!destroyed) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelfResult(lastStartId)
+            }
+        } finally {
+            dndController.restore()
         }
     }
 
@@ -541,22 +738,34 @@ class RecorderService : Service() {
 
     override fun onDestroy() {
         destroyed = true
-        stopRecording(updateNotification = false)
-        main.removeCallbacks(storageCheck)
-        unregisterSafetyReceiver()
+        try {
+            RecState.listeners.remove(overlaySyncListener)
+            cancelPendingResume()
+            dismissSessionOverlay()
+            stopRecording(updateNotification = false)
+            main.removeCallbacks(storageCheck)
+            unregisterSafetyReceiver()
+        } finally {
+            if (::dndController.isInitialized) dndController.restore()
+        }
         super.onDestroy()
     }
 
     // ------------------------------------------------------------ notifications
 
-    private fun svc(action: String, code: Int): PendingIntent = PendingIntent.getService(
-        this, code, Intent(this, RecorderService::class.java).setAction(action),
+    private fun svc(action: String, code: Int, fromNotification: Boolean = false): PendingIntent = PendingIntent.getService(
+        this,
+        code,
+        Intent(this, RecorderService::class.java)
+            .setAction(action)
+            .apply { if (fromNotification) putExtra(X_FROM_NOTIFICATION, true) },
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
 
     @Suppress("DEPRECATION")
     private fun recNotification(): Notification {
         val s = RecState.s
+        val actions = ControlModePolicy.actionsForState(s)
         val what = listOfNotNull(
             if (srcScreen) getText(R.string.rec_source_screen) else null,
             if (srcSys) getText(R.string.rec_source_device) else null,
@@ -565,7 +774,11 @@ class RecorderService : Service() {
         val title = when (s) {
             RecState.S.COUNTDOWN -> if (RecState.countdown > 0)
                 getString(R.string.monitor_countdown, RecState.countdown) else getText(R.string.monitor_wait)
-            RecState.S.PAUSED -> getText(R.string.monitor_paused)
+            RecState.S.PAUSED -> getString(
+                R.string.monitor_detail_pair,
+                getString(R.string.monitor_paused),
+                Ui.fmtTime(RecState.elapsed())
+            )
             RecState.S.SAVING -> getText(R.string.monitor_saving)
             else -> getText(R.string.rec_status_recording)
         }
@@ -581,17 +794,29 @@ class RecorderService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
-        if (s == RecState.S.RECORDING) {
+        if (!actions.timerFrozen) {
             b.setShowWhen(true).setUsesChronometer(true).setWhen(System.currentTimeMillis() - RecState.elapsed())
         } else {
             b.setShowWhen(false)
         }
-        if (s == RecState.S.RECORDING) b.addAction(Notification.Action.Builder(0, getText(R.string.action_pause), svc(ACTION_PAUSE, 1)).build())
+        if (actions.showPause) {
+            b.addAction(Notification.Action.Builder(0, getText(R.string.action_pause), svc(ACTION_PAUSE, 1)).build())
+        }
         if (s == RecState.S.RECORDING && srcScreen) {
             b.addAction(Notification.Action.Builder(0, getString(R.string.monitor_mark), svc(ACTION_MARK, 4)).build())
         }
-        if (s == RecState.S.PAUSED) b.addAction(Notification.Action.Builder(0, getText(R.string.action_resume), svc(ACTION_RESUME, 2)).build())
-        if (s != RecState.S.SAVING) b.addAction(Notification.Action.Builder(0, getText(R.string.monitor_stop), svc(ACTION_STOP, 3)).build())
+        if (actions.showResume) {
+            b.addAction(
+                Notification.Action.Builder(
+                    0,
+                    getText(R.string.action_resume),
+                    svc(ACTION_RESUME, 2, fromNotification = true)
+                ).build()
+            )
+        }
+        if (actions.showStop) {
+            b.addAction(Notification.Action.Builder(0, getText(R.string.monitor_stop), svc(ACTION_STOP, 3)).build())
+        }
         return b.build()
     }
 

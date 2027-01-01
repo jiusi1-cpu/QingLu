@@ -184,4 +184,19 @@
     <string name="editor_keep_editing">Continuar editando</string>
     <string name="rec_hardware_encoder_unavailable">Nenhum codificador de vídeo por hardware disponível. Reduza a resolução ou grave apenas o áudio.</string>
     <string name="monitor_capability_hint">Máx. do dispositivo · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
+    <string name="settings_control_mode">Controles de gravação</string>
+    <string name="settings_control_floating">Cápsula flutuante</string>
+    <string name="settings_control_notification">Notificação (ocultar janela flutuante)</string>
+    <string name="compat_overlay_optional_hint">Permita sobrepor outros apps para exibir a cápsula compacta ou continue controlando pela notificação.</string>
+    <string name="settings_auto_split">Divisão automática</string>
+    <string name="settings_split_3_5_gb">A cada 3,5 GB (padrão)</string>
+    <string name="settings_split_15_min">A cada 15 minutos</string>
+    <string name="settings_split_30_min">A cada 30 minutos</string>
+    <string name="settings_split_off">Desativado</string>
+    <string name="settings_auto_dnd">Não Perturbe automático ao gravar</string>
+    <string name="settings_auto_dnd_hint">Bloqueia pop-ups de notificação durante a gravação e restaura ao parar.</string>
+    <string name="settings_auto_dnd_permission_hint">Conceda acesso ao Não Perturbe nas configurações do sistema para silenciar alertas ao gravar e restaurar depois.</string>
+    <string name="rec_low_storage_saved">Menos de 500 MB livres · %1$s</string>
+    <string name="rec_low_storage_stopped">Menos de 500 MB livres. Gravação encerrada.</string>
+    <string name="dot_saved_segments">%1$s (%2$d partes)</string>
 </resources>

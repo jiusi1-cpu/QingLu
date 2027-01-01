@@ -4,6 +4,7 @@ import android.Manifest
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -104,8 +105,12 @@ class MainActivity : Activity() {
         overlayToggle.setOnCheckedChangeListener { view, checked ->
             if (!syncingToggle) {
                 GlassMotion.tick(view)
-                if (checked) requestOverlay()
-                else FloatingOverlayService.disable(this)
+                if (checked) {
+                    prefs.controlMode = ControlModePolicy.MODE_FLOATING
+                    requestOverlay()
+                } else {
+                    FloatingOverlayService.disable(this)
+                }
                 synchronizeToggle()
             }
         }
@@ -160,8 +165,20 @@ class MainActivity : Activity() {
         syncCapabilitiesAndSelections(animateDowngrade = false)
         audio.setSelection(if (prefs.mic) microphoneIndex else 1 - microphoneIndex)
 
+        if (RecState.s == RecState.S.IDLE && prefs.dndRestoreFilter != -1) {
+            val savedFilter = prefs.dndRestoreFilter
+            prefs.dndRestoreFilter = -1
+            val nm = getSystemService(NotificationManager::class.java)
+            if (nm?.isNotificationPolicyAccessGranted == true) {
+                runCatching { nm.setInterruptionFilter(savedFilter) }
+            }
+        }
+
         val allowed = Settings.canDrawOverlays(this)
-        if (awaitingOverlayGrant) {
+        if (!ControlModePolicy.isFloatingAllowed(prefs.controlMode)) {
+            awaitingOverlayGrant = false
+            if (prefs.persistentOverlay) FloatingOverlayService.disable(this)
+        } else if (awaitingOverlayGrant) {
             awaitingOverlayGrant = false
             if (allowed) requestOverlay()
         } else if (prefs.persistentOverlay) {

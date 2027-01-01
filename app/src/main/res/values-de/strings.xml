@@ -184,4 +184,19 @@
     <string name="editor_keep_editing">Weiter bearbeiten</string>
     <string name="rec_hardware_encoder_unavailable">Kein nutzbarer Hardware-Videocodec. Wähle eine niedrigere Auflösung oder nimm nur Ton auf.</string>
     <string name="monitor_capability_hint">Gerätemax. · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
+    <string name="settings_control_mode">Aufnahmesteuerung</string>
+    <string name="settings_control_floating">Schwebende Kapsel</string>
+    <string name="settings_control_notification">Benachrichtigung (Kapsel ausblenden)</string>
+    <string name="compat_overlay_optional_hint">Erlaube die Einblendung über anderen Apps für die kompakte Timer-Kapsel oder fahre über die Benachrichtigungsleiste fort.</string>
+    <string name="settings_auto_split">Automatisch aufteilen</string>
+    <string name="settings_split_3_5_gb">Alle 3,5 GB (Standard)</string>
+    <string name="settings_split_15_min">Alle 15 Minuten</string>
+    <string name="settings_split_30_min">Alle 30 Minuten</string>
+    <string name="settings_split_off">Aus</string>
+    <string name="settings_auto_dnd">Automatisch „Nicht stören“ bei Aufnahme</string>
+    <string name="settings_auto_dnd_hint">Blockiert Pop-up-Benachrichtigungen während der Aufnahme und stellt den Zustand danach wieder her.</string>
+    <string name="settings_auto_dnd_permission_hint">Gewähre den „Nicht stören“-Zugriff in den Systemeinstellungen, damit Benachrichtigungen während der Aufnahme stummgeschaltet werden.</string>
+    <string name="rec_low_storage_saved">Speicher unter 500 MB · %1$s</string>
+    <string name="rec_low_storage_stopped">Speicher unter 500 MB. Aufnahme beendet.</string>
+    <string name="dot_saved_segments">%1$s (%2$d Teile)</string>
 </resources>

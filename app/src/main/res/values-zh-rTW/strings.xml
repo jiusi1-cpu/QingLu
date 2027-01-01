@@ -184,4 +184,19 @@
     <string name="editor_keep_editing">繼續編輯</string>
     <string name="rec_hardware_encoder_unavailable">目前沒有可用的硬體影片編碼器。請降低解析度，或改成僅錄音。</string>
     <string name="monitor_capability_hint">裝置上限 · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
+    <string name="settings_control_mode">錄製控制方式</string>
+    <string name="settings_control_floating">懸浮窗（極簡貼邊膠囊）</string>
+    <string name="settings_control_notification">通知欄（錄影時隱藏懸浮窗）</string>
+    <string name="compat_overlay_optional_hint">開啟懸浮窗權限可在螢幕邊緣顯示極簡計時與暫停膠囊；也可直接開錄並由通知欄控制。</string>
+    <string name="settings_auto_split">自動分段儲存</string>
+    <string name="settings_split_3_5_gb">按 3.5 GB 自動分段（預設）</string>
+    <string name="settings_split_15_min">每 15 分鐘</string>
+    <string name="settings_split_30_min">每 30 分鐘</string>
+    <string name="settings_split_off">關閉</string>
+    <string name="settings_auto_dnd">錄影時自動請勿打擾</string>
+    <string name="settings_auto_dnd_hint">開錄時自動封鎖訊息彈窗，停止後恢復原狀態。</string>
+    <string name="settings_auto_dnd_permission_hint">請在系統設定中授予輕錄「請勿打擾存取權」，以便開錄時自動靜音彈窗並在停錄後恢復。</string>
+    <string name="rec_low_storage_saved">儲存空間不足 500 MB · %1$s</string>
+    <string name="rec_low_storage_stopped">儲存空間不足 500 MB，已停止錄製。</string>
+    <string name="dot_saved_segments">%1$s（共 %2$d 段）</string>
 </resources>

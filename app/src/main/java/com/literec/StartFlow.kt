@@ -85,8 +85,31 @@ class StartFlow(
     private fun explainPermissions() {
         val required = missingRequired()
         val notify = Platform.notificationsMissing(activity) && !prefs.notificationsConsidered
-        if (required.isEmpty() && !notify) {
+        val overlayPrompt = screen && ControlModePolicy.shouldPromptOverlayPermissionOnStart(
+            controlMode = prefs.controlMode,
+            canDrawOverlays = Settings.canDrawOverlays(activity),
+            alreadyConsidered = prefs.overlayConsidered
+        )
+        if (required.isEmpty() && !notify && !overlayPrompt) {
             openConsent()
+            return
+        }
+        if (required.isEmpty() && !notify && overlayPrompt) {
+            dialog = EXPLAIN
+            prompt = AlertDialog.Builder(activity)
+                .setTitle(R.string.glass_overlay_setting)
+                .setMessage(R.string.compat_overlay_optional_hint)
+                .setPositiveButton(R.string.compat_system_settings) { _, _ ->
+                    prefs.overlayConsidered = true
+                    Platform.openSettings(activity, Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                    cancel()
+                }
+                .setNegativeButton(R.string.compat_continue) { _, _ ->
+                    prefs.overlayConsidered = true
+                    openConsent()
+                }
+                .setOnCancelListener { cancel() }
+                .show()
             return
         }
         val needed = if (notify) required + Manifest.permission.POST_NOTIFICATIONS else required

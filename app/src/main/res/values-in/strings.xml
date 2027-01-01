@@ -184,4 +184,19 @@
     <string name="editor_keep_editing">Lanjutkan edit</string>
     <string name="rec_hardware_encoder_unavailable">Encoder video perangkat keras tidak tersedia. Coba resolusi lebih rendah atau rekam audio saja.</string>
     <string name="monitor_capability_hint">Maks. perangkat · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
+    <string name="settings_control_mode">Kontrol perekaman</string>
+    <string name="settings_control_floating">Kapsul mengambang</string>
+    <string name="settings_control_notification">Bilah notifikasi (sembunyikan kapsul)</string>
+    <string name="compat_overlay_optional_hint">Izinkan tampil di atas aplikasi lain untuk menampilkan kapsul timer ringkas, atau lanjutkan dengan kontrol notifikasi.</string>
+    <string name="settings_auto_split">Pisah rekaman otomatis</string>
+    <string name="settings_split_3_5_gb">Setiap 3,5 GB (bawaan)</string>
+    <string name="settings_split_15_min">Setiap 15 menit</string>
+    <string name="settings_split_30_min">Setiap 30 menit</string>
+    <string name="settings_split_off">Mati</string>
+    <string name="settings_auto_dnd">Jangan Ganggu otomatis saat merekam</string>
+    <string name="settings_auto_dnd_hint">Blokir pop-up notifikasi selama perekaman dan pulihkan setelah berhenti.</string>
+    <string name="settings_auto_dnd_permission_hint">Berikan akses Jangan Ganggu di pengaturan sistem agar notifikasi diredam saat merekam dan dipulihkan setelahnya.</string>
+    <string name="rec_low_storage_saved">Penyimpanan di bawah 500 MB · %1$s</string>
+    <string name="rec_low_storage_stopped">Penyimpanan di bawah 500 MB. Perekaman dihentikan.</string>
+    <string name="dot_saved_segments">%1$s (%2$d bagian)</string>
 </resources>

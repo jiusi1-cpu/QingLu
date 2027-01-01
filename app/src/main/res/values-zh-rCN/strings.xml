@@ -184,4 +184,19 @@
     <string name="editor_keep_editing">继续编辑</string>
     <string name="rec_hardware_encoder_unavailable">当前没有可用的硬件视频编码器。请降低分辨率，或改用仅录音。</string>
     <string name="monitor_capability_hint">设备上限 · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
+    <string name="settings_control_mode">录制控制方式</string>
+    <string name="settings_control_floating">悬浮窗（极简贴边胶囊）</string>
+    <string name="settings_control_notification">通知栏（录屏时隐藏悬浮窗）</string>
+    <string name="compat_overlay_optional_hint">开启悬浮窗权限可在屏幕边缘显示极简计时与暂停胶囊；也可直接开录并用通知栏控制。</string>
+    <string name="settings_auto_split">自动分段保存</string>
+    <string name="settings_split_3_5_gb">按 3.5 GB 自动分段（默认）</string>
+    <string name="settings_split_15_min">每 15 分钟</string>
+    <string name="settings_split_30_min">每 30 分钟</string>
+    <string name="settings_split_off">关闭</string>
+    <string name="settings_auto_dnd">录屏时自动免打扰</string>
+    <string name="settings_auto_dnd_hint">开录时自动屏蔽消息通知弹窗，停止后恢复原状态。</string>
+    <string name="settings_auto_dnd_permission_hint">请在系统设置中授予轻录「勿扰权限」，以便开录自动屏蔽弹窗并在停录后恢复。</string>
+    <string name="rec_low_storage_saved">存储空间不足 500 MB · %1$s</string>
+    <string name="rec_low_storage_stopped">存储空间不足 500 MB，已停止录制。</string>
+    <string name="dot_saved_segments">%1$s（共 %2$d 段）</string>
 </resources>

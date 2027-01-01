@@ -21,8 +21,8 @@
             android:importantForAccessibility="noHideDescendants">
 
             <View
-                android:layout_width="23dp"
-                android:layout_height="23dp"
+                android:layout_width="21dp"
+                android:layout_height="21dp"
                 android:layout_gravity="center"
                 android:background="@drawable/floating_dot_idle" />
         </FrameLayout>
@@ -32,29 +32,27 @@
             android:layout_width="wrap_content"
             android:layout_height="@dimen/floating_timer_height"
             android:alpha="0"
-            android:gravity="center"
+            android:gravity="center_vertical"
             android:layoutDirection="ltr"
-            android:minWidth="76dp"
             android:orientation="horizontal"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:importantForAccessibility="noHideDescendants">
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp">
 
             <FrameLayout
-                android:layout_width="9dp"
-                android:layout_height="9dp">
+                android:layout_width="8dp"
+                android:layout_height="8dp">
 
                 <View
                     android:id="@+id/floating_recording_indicator"
-                    android:layout_width="8dp"
-                    android:layout_height="8dp"
+                    android:layout_width="7dp"
+                    android:layout_height="7dp"
                     android:layout_gravity="center"
                     android:background="@drawable/floating_dot_recording" />
 
                 <View
                     android:id="@+id/floating_stop_indicator"
-                    android:layout_width="9dp"
-                    android:layout_height="9dp"
+                    android:layout_width="8dp"
+                    android:layout_height="8dp"
                     android:layout_gravity="center"
                     android:alpha="0"
                     android:background="@drawable/floating_stop_indicator" />
@@ -64,7 +62,7 @@
                 android:id="@+id/floating_clock"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="5dp"
                 android:fontFamily="monospace"
                 android:fontFeatureSettings="'tnum' 1"
                 android:gravity="center_vertical"
@@ -73,7 +71,40 @@
                 android:text="@string/floating_clock_zero"
                 android:textColor="#F5F7FA"
                 android:textDirection="ltr"
-                android:textSize="12sp" />
+                android:textSize="11.5sp" />
+
+            <LinearLayout
+                android:id="@+id/floating_actions_box"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <ImageView
+                    android:id="@+id/floating_pause_resume_btn"
+                    android:layout_width="26dp"
+                    android:layout_height="22dp"
+                    android:background="@drawable/bg_floating_action"
+                    android:clickable="true"
+                    android:contentDescription="@string/action_pause"
+                    android:focusable="true"
+                    android:scaleType="center"
+                    android:src="@drawable/ic_floating_pause" />
+
+                <ImageView
+                    android:id="@+id/floating_stop_btn"
+                    android:layout_width="26dp"
+                    android:layout_height="22dp"
+                    android:layout_marginStart="4dp"
+                    android:background="@drawable/bg_floating_action"
+                    android:clickable="true"
+                    android:contentDescription="@string/monitor_stop"
+                    android:focusable="true"
+                    android:scaleType="center"
+                    android:src="@drawable/ic_floating_stop" />
+            </LinearLayout>
         </LinearLayout>
     </com.literec.FloatingRecorderFace>
 </com.literec.OverlayTouchView>

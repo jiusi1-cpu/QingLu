@@ -5,33 +5,47 @@ import android.graphics.Typeface
 import android.util.AttributeSet
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-/** Measures the animated face while its WindowManager window remains WRAP_CONTENT. */
+/** Measures the animated minimalist capsule while its WindowManager window remains WRAP_CONTENT. */
 class FloatingRecorderFace(context: Context, attrs: AttributeSet) : FrameLayout(context, attrs) {
     private lateinit var idle: View
     private lateinit var timer: View
-    private lateinit var red: View
-    private lateinit var stop: View
+    private lateinit var statusDot: View
+    private lateinit var savingSquare: View
     private lateinit var clock: TextView
+    private lateinit var actionsBox: View
+    lateinit var pauseResumeButton: ImageView
+        private set
+    lateinit var stopButton: ImageView
+        private set
 
     private val ball = context.getDrawable(R.drawable.floating_dot_face)
     private val capsule = context.getDrawable(R.drawable.floating_timer_background)
+    private val recordingDot = context.getDrawable(R.drawable.floating_dot_recording)
+    private val pausedDot = context.getDrawable(R.drawable.floating_dot_paused)
     private var shownClockWidth = 0
 
     var expansion = 0f
         private set
-    private var stopVisible = false
+    var controlsExpanded = false
+        private set
+    private var pausedState = false
+    private var savingVisible = false
 
     override fun onFinishInflate() {
         super.onFinishInflate()
         idle = findViewById(R.id.floating_idle_face)
         timer = findViewById(R.id.floating_timer_face)
-        red = findViewById(R.id.floating_recording_indicator)
-        stop = findViewById(R.id.floating_stop_indicator)
+        statusDot = findViewById(R.id.floating_recording_indicator)
+        savingSquare = findViewById(R.id.floating_stop_indicator)
         clock = findViewById(R.id.floating_clock)
+        actionsBox = findViewById(R.id.floating_actions_box)
+        pauseResumeButton = findViewById(R.id.floating_pause_resume_btn)
+        stopButton = findViewById(R.id.floating_stop_btn)
         background = ball
         clipToOutline = true
         clock.typeface = Typeface.MONOSPACE
@@ -61,11 +75,37 @@ class FloatingRecorderFace(context: Context, attrs: AttributeSet) : FrameLayout(
         requestLayout()
     }
 
-    fun showStop(visible: Boolean) {
-        if (stopVisible == visible) return
-        stopVisible = visible
-        stop.alpha = if (visible) 1f else 0f
-        red.alpha = if (visible) 0f else 1f
+    fun setPaused(paused: Boolean) {
+        if (pausedState == paused) return
+        pausedState = paused
+        statusDot.background = if (paused) pausedDot else recordingDot
+        pauseResumeButton.setImageResource(
+            if (paused) R.drawable.ic_floating_resume else R.drawable.ic_floating_pause
+        )
+        pauseResumeButton.contentDescription = context.getText(
+            if (paused) R.string.action_resume else R.string.action_pause
+        )
+    }
+
+    fun setControlsExpanded(expanded: Boolean) {
+        if (controlsExpanded == expanded) return
+        controlsExpanded = expanded
+        actionsBox.visibility = if (expanded) View.VISIBLE else View.GONE
+        requestLayout()
+    }
+
+    fun showSaving(visible: Boolean) {
+        if (savingVisible == visible) return
+        savingVisible = visible
+        savingSquare.alpha = if (visible) 1f else 0f
+        statusDot.alpha = if (visible) 0f else 1f
+    }
+
+    fun updateLanguage() {
+        pauseResumeButton.contentDescription = context.getText(
+            if (pausedState) R.string.action_resume else R.string.action_pause
+        )
+        stopButton.contentDescription = context.getText(R.string.monitor_stop)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {

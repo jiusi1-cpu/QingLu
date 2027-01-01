@@ -11,7 +11,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.util.Log
 import android.view.ContextThemeWrapper
 import android.view.Display
@@ -29,6 +28,7 @@ internal class FloatingOverlayPanel(
     private val context: Context,
     private val prefs: Prefs,
     private val startRecording: () -> Unit,
+    private val togglePauseRecording: () -> Boolean,
     private val stopRecording: () -> Boolean,
     private val hideOverlay: () -> Unit,
     private val onWindowLost: () -> Unit
@@ -90,7 +90,6 @@ internal class FloatingOverlayPanel(
     private var elapsedText = res.getString(R.string.floating_clock_zero)
     private var lastSeconds = -1L
     private var dimAtSecond = Long.MAX_VALUE
-    private val stopGesture = RecordingStopGesture()
     private var stopRequested = false
 
     private var area = DisplayArea(0, 0, 0, 0, 0, 0)
@@ -106,16 +105,16 @@ internal class FloatingOverlayPanel(
 
     private val active get() = state == RecState.S.RECORDING || state == RecState.S.PAUSED
     private val idleMotion get() = state == RecState.S.IDLE || state == RecState.S.COUNTDOWN
-    private val armed get() = stopRequested || stopGesture.isArmed(SystemClock.uptimeMillis())
+    private val armed get() = stopRequested || face.controlsExpanded
     private val faceWidth get() = if (root.width > 0) root.width else initialSize
     private val faceHeight get() = if (root.height > 0) root.height else initialSize
 
     private val idleDim = Runnable {
         if (attached && state == RecState.S.IDLE && !dragging) fadeTo(IDLE_DIM_ALPHA)
     }
-    private val stopTimeout = Runnable {
-        if (attached && active) {
-            clearStop()
+    private val collapseTimeout = Runnable {
+        if (attached && active && !stopRequested) {
+            collapseControls()
             syncEnabled()
             if (!dragging) fadeTo(RECORDING_DIM_ALPHA)
         }
@@ -146,6 +145,8 @@ internal class FloatingOverlayPanel(
     init {
         GlassMotion.attach(face, { idleMotion })
         face.setOnClickListener { onTap() }
+        face.pauseResumeButton.setOnClickListener { onPauseResumeTap() }
+        face.stopButton.setOnClickListener { onStopTap() }
         val hideAction = R.id.glass_overlay_accessibility_hide
         face.accessibilityDelegate = object : View.AccessibilityDelegate() {
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
@@ -208,6 +209,7 @@ internal class FloatingOverlayPanel(
 
     fun updateLanguage() {
         params.title = context.getText(R.string.glass_overlay_notification)
+        face.updateLanguage()
         face.contentDescription = description()
     }
 
@@ -215,7 +217,6 @@ internal class FloatingOverlayPanel(
         if (!attached) return
         attached = false
         handler.removeCallbacksAndMessages(null)
-        stopGesture.disarm()
         cancelSnap()
         morph?.cancel()
         morph = null
@@ -238,7 +239,15 @@ internal class FloatingOverlayPanel(
         }
         val layer = if (idleMotion) View.LAYER_TYPE_NONE else View.LAYER_TYPE_HARDWARE
         if (face.layerType != layer) face.setLayerType(layer, null)
-        clearStop()
+        val actions = ControlModePolicy.actionsForState(next)
+        face.setPaused(actions.indicatorAmber)
+        if (next != RecState.S.PAUSED || previous == RecState.S.IDLE) {
+            collapseControls()
+        }
+        if (next != RecState.S.SAVING) {
+            stopRequested = false
+            face.showSaving(false)
+        }
         syncEnabled()
 
         when (next) {
@@ -264,9 +273,12 @@ internal class FloatingOverlayPanel(
                         }
                         tick.run()
                     }
-                    RecState.S.PAUSED -> fadeTo(RECORDING_DIM_ALPHA)
+                    RecState.S.PAUSED -> {
+                        fadeTo(if (face.controlsExpanded) ARMED_ALPHA else RECORDING_DIM_ALPHA)
+                    }
                     RecState.S.SAVING -> {
-                        face.showStop(true)
+                        collapseControls()
+                        face.showSaving(true)
                         fadeTo(IDLE_ALPHA)
                     }
                     else -> Unit
@@ -277,8 +289,10 @@ internal class FloatingOverlayPanel(
     }
 
     private fun syncEnabled() {
-        face.isEnabled = active && !stopRequested ||
-            state == RecState.S.IDLE && !RecState.consentInFlight
+        val interactive = active && !stopRequested
+        face.isEnabled = interactive || (state == RecState.S.IDLE && !RecState.consentInFlight)
+        face.pauseResumeButton.isEnabled = interactive
+        face.stopButton.isEnabled = interactive
     }
 
     private fun updateClock(elapsed: Long) {
@@ -306,28 +320,57 @@ internal class FloatingOverlayPanel(
         }
         if (!active || dragging || stopRequested) return
         dimAtSecond = Long.MAX_VALUE
-        handler.removeCallbacks(stopTimeout)
-        if (stopGesture.tap(SystemClock.uptimeMillis())) {
-            stopRequested = stopRecording()
-            if (!stopRequested) {
-                clearStop()
-                fadeTo(RECORDING_DIM_ALPHA)
-            }
+        GlassMotion.tick(face)
+        if (face.controlsExpanded) {
+            collapseControls()
+            fadeTo(RECORDING_DIM_ALPHA)
         } else {
-            GlassMotion.tick(face)
-            face.showStop(true)
+            face.setControlsExpanded(true)
             fadeTo(ARMED_ALPHA)
+            scheduleAutoCollapse()
         }
-        if (armed) handler.postDelayed(stopTimeout, RecordingStopGesture.WAKE_MS)
         syncEnabled()
         face.contentDescription = description()
     }
 
-    private fun clearStop() {
-        handler.removeCallbacks(stopTimeout)
-        stopGesture.disarm()
-        stopRequested = false
-        face.showStop(false)
+    private fun onPauseResumeTap() {
+        if (!active || dragging || stopRequested) return
+        val wasPaused = state == RecState.S.PAUSED
+        GlassMotion.tick(face.pauseResumeButton)
+        if (togglePauseRecording()) {
+            if (wasPaused) {
+                collapseControls()
+                fadeTo(RECORDING_DIM_ALPHA)
+            } else {
+                scheduleAutoCollapse()
+            }
+        }
+    }
+
+    private fun onStopTap() {
+        if (!active || dragging || stopRequested) return
+        GlassMotion.confirm(face.stopButton)
+        handler.removeCallbacks(collapseTimeout)
+        stopRequested = stopRecording()
+        if (stopRequested) {
+            face.setControlsExpanded(false)
+            face.showSaving(true)
+        } else {
+            collapseControls()
+            fadeTo(RECORDING_DIM_ALPHA)
+        }
+        syncEnabled()
+        face.contentDescription = description()
+    }
+
+    private fun scheduleAutoCollapse() {
+        handler.removeCallbacks(collapseTimeout)
+        handler.postDelayed(collapseTimeout, ControlModePolicy.CAPSULE_AUTO_COLLAPSE_MS)
+    }
+
+    private fun collapseControls() {
+        handler.removeCallbacks(collapseTimeout)
+        face.setControlsExpanded(false)
         face.contentDescription = description()
     }
 
@@ -364,7 +407,7 @@ internal class FloatingOverlayPanel(
         cancelSnap()
         handler.removeCallbacks(idleDim)
         dimAtSecond = Long.MAX_VALUE
-        if (!stopRequested) clearStop()
+        if (!stopRequested) collapseControls()
         dragX = screenLeft()
         dragY = params.y
         deltaX = 0
@@ -464,7 +507,7 @@ internal class FloatingOverlayPanel(
         if (!changed) return
         cancelSnap()
         if (active && armed && !stopRequested) {
-            clearStop()
+            collapseControls()
             fadeTo(RECORDING_DIM_ALPHA)
         }
         if (dragging) {

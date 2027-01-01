@@ -184,4 +184,19 @@
     <string name="editor_keep_editing">Продолжить правку</string>
     <string name="rec_hardware_encoder_unavailable">Нет доступного аппаратного видеокодировщика. Уменьшите разрешение или запишите только звук.</string>
     <string name="monitor_capability_hint">Макс. устройства · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
+    <string name="settings_control_mode">Управление записью</string>
+    <string name="settings_control_floating">Плавающая капсула</string>
+    <string name="settings_control_notification">Уведомление (скрывать капсулу)</string>
+    <string name="compat_overlay_optional_hint">Разрешите показ поверх других окон для компактной капсулы таймера или продолжите управление через шторку уведомлений.</string>
+    <string name="settings_auto_split">Авторазделение записи</string>
+    <string name="settings_split_3_5_gb">Каждые 3,5 ГБ (по умолчанию)</string>
+    <string name="settings_split_15_min">Каждые 15 минут</string>
+    <string name="settings_split_30_min">Каждые 30 минут</string>
+    <string name="settings_split_off">Выкл.</string>
+    <string name="settings_auto_dnd">Авторежим «Не беспокоить» при записи</string>
+    <string name="settings_auto_dnd_hint">Скрывает всплывающие уведомления во время записи и возвращает прежний режим после остановки.</string>
+    <string name="settings_auto_dnd_permission_hint">Предоставьте доступ к режиму «Не беспокоить» в системных настройках, чтобы блокировать уведомления при записи.</string>
+    <string name="rec_low_storage_saved">Свободно менее 500 МБ · %1$s</string>
+    <string name="rec_low_storage_stopped">Свободно менее 500 МБ. Запись остановлена.</string>
+    <string name="dot_saved_segments">%1$s (%2$d ч.)</string>
 </resources>

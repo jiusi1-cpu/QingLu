@@ -184,4 +184,19 @@
     <string name="editor_keep_editing">Continuer à modifier</string>
     <string name="rec_hardware_encoder_unavailable">Aucun encodeur vidéo matériel utilisable. Réduisez la résolution ou enregistrez uniquement le son.</string>
     <string name="monitor_capability_hint">Max. de l’appareil · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
+    <string name="settings_control_mode">Contrôles d’enregistrement</string>
+    <string name="settings_control_floating">Capsule flottante</string>
+    <string name="settings_control_notification">Notification (masquer la capsule)</string>
+    <string name="compat_overlay_optional_hint">Autorisez la superposition pour afficher la capsule compacte, ou continuez via la barre de notification.</string>
+    <string name="settings_auto_split">Découpage automatique</string>
+    <string name="settings_split_3_5_gb">Tous les 3,5 Go (par défaut)</string>
+    <string name="settings_split_15_min">Toutes les 15 minutes</string>
+    <string name="settings_split_30_min">Toutes les 30 minutes</string>
+    <string name="settings_split_off">Désactivé</string>
+    <string name="settings_auto_dnd">Ne pas déranger auto pendant l’enregistrement</string>
+    <string name="settings_auto_dnd_hint">Masque les notifications contextuelles pendant la capture et rétablit l’état à l’arrêt.</string>
+    <string name="settings_auto_dnd_permission_hint">Accordez l’accès Ne pas déranger dans les paramètres système pour couper les alertes pendant la capture.</string>
+    <string name="rec_low_storage_saved">Stockage sous 500 Mo · %1$s</string>
+    <string name="rec_low_storage_stopped">Stockage sous 500 Mo. Enregistrement arrêté.</string>
+    <string name="dot_saved_segments">%1$s (%2$d parties)</string>
 </resources>
