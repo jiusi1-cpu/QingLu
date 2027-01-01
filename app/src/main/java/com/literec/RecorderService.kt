@@ -10,7 +10,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -253,9 +252,11 @@ class RecorderService : Service() {
             return
         }
 
-        var types = 0
-        if (projecting) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        if (srcMic && Build.VERSION.SDK_INT >= 30) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        val types = AndroidCompatPolicy.recorderForegroundServiceTypes(
+            sdkInt = Build.VERSION.SDK_INT,
+            projecting = projecting,
+            captureMic = srcMic
+        )
         try {
             Platform.promote(this, ID_REC, recNotification(), types)
         } catch (e: Exception) {
@@ -294,16 +295,27 @@ class RecorderService : Service() {
             }
         }
 
+        if (srcScreen && !ControlModePolicy.shouldShowOverlayDuringRecording(prefs.controlMode)) {
+            FloatingOverlayService.hideWindowImmediately()
+        }
         highlightTimes.clear()
         RecState.highlightCount = 0
         RecState.videoProfile = null
         val n = if (i.getBooleanExtra(X_SKIP_COUNTDOWN, false)) 0 else prefs.countdown
         val now = SystemClock.elapsedRealtime()
-        val notBefore = if (srcScreen || srcSys)
-            i.getLongExtra(X_CONSENT_AT, now).coerceAtMost(now) + POST_CONSENT_DELAY_MS
-        else 0L
+        val notBefore = ControlModePolicy.computeCaptureStartDeadlineMs(
+            projecting = srcScreen || srcSys,
+            screenCapture = srcScreen,
+            controlMode = prefs.controlMode,
+            consentAtMs = i.getLongExtra(X_CONSENT_AT, now),
+            nowMs = now,
+            postConsentDelayMs = POST_CONSENT_DELAY_MS,
+            lastOverlayHiddenAtMs = FloatingOverlayService.lastWindowHiddenElapsedMs,
+            overlayClearDelayMs = ControlModePolicy.NOTIFICATION_OVERLAY_CLEAR_DELAY_MS
+        )
         RecState.countdown = n
         RecState.s = RecState.S.COUNTDOWN
+        RecState.captureAuthorizedPendingStart = false
         dndController.onRecordingStart(prefs.autoDnd)
         syncSessionOverlay()
         RecState.post()
@@ -452,8 +464,8 @@ class RecorderService : Service() {
     }
 
     private fun syncSessionOverlay() {
-        if (!ControlModePolicy.isFloatingAllowed(prefs.controlMode) && FloatingOverlayService.isRunning) {
-            FloatingOverlayService.disable(this)
+        if (!ControlModePolicy.shouldShowOverlayDuringRecording(prefs.controlMode) && RecState.s != RecState.S.IDLE) {
+            FloatingOverlayService.hideWindowImmediately()
         }
         val wantOverlay = !destroyed &&
             RecState.s != RecState.S.IDLE &&
@@ -508,8 +520,13 @@ class RecorderService : Service() {
             addAction(Intent.ACTION_SHUTDOWN)
         }
         try {
-            if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, events, Context.RECEIVER_NOT_EXPORTED)
-            else registerReceiver(receiver, events)
+            if (Build.VERSION.SDK_INT >= 33 &&
+                AndroidCompatPolicy.requiresExplicitReceiverExportFlags(Build.VERSION.SDK_INT)
+            ) {
+                registerReceiver(receiver, events, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(receiver, events)
+            }
             safetyReceiver = receiver
         } catch (e: RuntimeException) {
             Log.w("LiteRec", "Unable to register recording safety events", e)
@@ -740,10 +757,12 @@ class RecorderService : Service() {
             projection = null
             projectionCallback = null
             releaseProjection(finishedProjection, callback)
+            RecState.captureAuthorizedPendingStart = false
             RecState.videoProfile = null
             RecState.s = RecState.S.IDLE
             RecState.post()
             if (!destroyed) {
+                FloatingOverlayService.restoreStandbyIfEligible(this)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelfResult(lastStartId)
             }

@@ -10,10 +10,16 @@ import android.widget.TextView
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-/** Measures the animated minimalist capsule while its WindowManager window remains WRAP_CONTENT. */
+/** Measures the ultra-compact minimalist timer capsule while its WindowManager window remains WRAP_CONTENT. */
 class FloatingRecorderFace(context: Context, attrs: AttributeSet) : FrameLayout(context, attrs) {
+    private companion object {
+        const val CLOCK_COLOR_RECORDING = 0xFFF5F7FA.toInt()
+        const val CLOCK_COLOR_PAUSED = 0xFFFFD166.toInt()
+    }
+
     private lateinit var idle: View
     private lateinit var timer: View
+    private lateinit var indicatorBox: View
     private lateinit var statusDot: View
     private lateinit var savingSquare: View
     private lateinit var clock: TextView
@@ -24,9 +30,14 @@ class FloatingRecorderFace(context: Context, attrs: AttributeSet) : FrameLayout(
         private set
 
     private val ball = context.getDrawable(R.drawable.floating_dot_face)
-    private val capsule = context.getDrawable(R.drawable.floating_timer_background)
+    private val capsuleCompact = context.getDrawable(R.drawable.floating_timer_background)
+    private val capsuleExpanded = context.getDrawable(R.drawable.floating_timer_expanded_background)
     private val recordingDot = context.getDrawable(R.drawable.floating_dot_recording)
     private val pausedDot = context.getDrawable(R.drawable.floating_dot_paused)
+    private val compactHeight = resources.getDimensionPixelSize(R.dimen.floating_timer_height)
+    private val expandedHeight = resources.getDimensionPixelSize(R.dimen.floating_timer_expanded_height)
+    private val compactPadH = Ui.dp(context, 6)
+    private val expandedPadH = Ui.dp(context, 7)
     private var shownClockWidth = 0
 
     var expansion = 0f
@@ -40,6 +51,7 @@ class FloatingRecorderFace(context: Context, attrs: AttributeSet) : FrameLayout(
         super.onFinishInflate()
         idle = findViewById(R.id.floating_idle_face)
         timer = findViewById(R.id.floating_timer_face)
+        indicatorBox = findViewById(R.id.floating_indicator_box)
         statusDot = findViewById(R.id.floating_recording_indicator)
         savingSquare = findViewById(R.id.floating_stop_indicator)
         clock = findViewById(R.id.floating_clock)
@@ -51,6 +63,7 @@ class FloatingRecorderFace(context: Context, attrs: AttributeSet) : FrameLayout(
         clock.typeface = Typeface.MONOSPACE
         clock.fontFeatureSettings = "'tnum' 1"
         showTime(context.getString(R.string.floating_clock_zero))
+        syncVisuals()
     }
 
     fun showTime(value: String) {
@@ -69,7 +82,9 @@ class FloatingRecorderFace(context: Context, attrs: AttributeSet) : FrameLayout(
         if (expansion == fraction) return
         val wasRound = expansion == 0f
         expansion = fraction
-        if (wasRound != (fraction == 0f)) background = if (fraction == 0f) ball else capsule
+        if (wasRound != (fraction == 0f)) {
+            background = if (fraction == 0f) ball else activeCapsuleDrawable()
+        }
         idle.alpha = (1f - fraction * 2.2f).coerceIn(0f, 1f)
         timer.alpha = ((fraction - .25f) / .65f).coerceIn(0f, 1f)
         requestLayout()
@@ -85,12 +100,13 @@ class FloatingRecorderFace(context: Context, attrs: AttributeSet) : FrameLayout(
         pauseResumeButton.contentDescription = context.getText(
             if (paused) R.string.action_resume else R.string.action_pause
         )
+        syncVisuals()
     }
 
     fun setControlsExpanded(expanded: Boolean) {
         if (controlsExpanded == expanded) return
         controlsExpanded = expanded
-        actionsBox.visibility = if (expanded) View.VISIBLE else View.GONE
+        syncVisuals()
         requestLayout()
     }
 
@@ -99,6 +115,32 @@ class FloatingRecorderFace(context: Context, attrs: AttributeSet) : FrameLayout(
         savingVisible = visible
         savingSquare.alpha = if (visible) 1f else 0f
         statusDot.alpha = if (visible) 0f else 1f
+        syncVisuals()
+        requestLayout()
+    }
+
+    private fun activeCapsuleDrawable() =
+        if (controlsExpanded && !savingVisible) capsuleExpanded else capsuleCompact
+
+    private fun syncVisuals() {
+        val state = when {
+            savingVisible -> RecState.S.SAVING
+            pausedState -> RecState.S.PAUSED
+            else -> RecState.S.RECORDING
+        }
+        val visual = ControlModePolicy.resolveCapsuleVisualState(
+            state = state,
+            controlsExpanded = controlsExpanded,
+            saving = savingVisible
+        )
+        actionsBox.visibility = if (visual.showActionButtons) View.VISIBLE else View.GONE
+        indicatorBox.visibility = if (visual.showStatusDot || savingVisible) View.VISIBLE else View.GONE
+        clock.setTextColor(if (visual.amberClock) CLOCK_COLOR_PAUSED else CLOCK_COLOR_RECORDING)
+        val padH = if (visual.compactHeight) compactPadH else expandedPadH
+        timer.setPaddingRelative(padH, 0, padH, 0)
+        if (expansion > 0f) {
+            background = activeCapsuleDrawable()
+        }
     }
 
     fun updateLanguage() {
@@ -113,7 +155,8 @@ class FloatingRecorderFace(context: Context, attrs: AttributeSet) : FrameLayout(
         val timerWidth = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED)
             MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
         else MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.AT_MOST)
-        timer.measure(timerWidth, exact(timer.layoutParams.height))
+        val targetTimerHeight = if (controlsExpanded && !savingVisible) expandedHeight else compactHeight
+        timer.measure(timerWidth, exact(targetTimerHeight))
         val width = mix(idle.measuredWidth, timer.measuredWidth)
         val height = mix(idle.measuredHeight, timer.measuredHeight)
         setMeasuredDimension(resolveSize(width, widthMeasureSpec), resolveSize(height, heightMeasureSpec))

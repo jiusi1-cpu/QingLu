@@ -23,7 +23,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.OvershootInterpolator
 import kotlin.math.roundToInt
 
-/** Owns the floating window and its views. The recorder owns time and file finalization. */
+/** Owns the floating window and its views. Never sets FLAG_SECURE (which renders black in screen capture). */
 internal class FloatingOverlayPanel(
     private val context: Context,
     private val prefs: Prefs,
@@ -34,12 +34,10 @@ internal class FloatingOverlayPanel(
     private val onWindowLost: () -> Unit
 ) {
     private companion object {
-        const val IDLE_ALPHA = .85f
-        const val IDLE_DIM_ALPHA = .60f
-        const val RECORDING_DIM_ALPHA = .48f
-        const val ARMED_ALPHA = .95f
+        const val IDLE_ALPHA = ControlModePolicy.CAPSULE_IDLE_ALPHA
+        const val IDLE_DIM_ALPHA = ControlModePolicy.CAPSULE_IDLE_DIM_ALPHA
         const val IDLE_DIM_MS = 3_000L
-        const val RECORDING_DIM_SECONDS = 2L
+        const val CAPSULE_FADE_MS = 160L
     }
 
     private data class DisplayArea(
@@ -50,9 +48,7 @@ internal class FloatingOverlayPanel(
     private val displays = context.getSystemService(DisplayManager::class.java)
     private val display = requireNotNull(displays.getDisplay(Display.DEFAULT_DISPLAY))
     private val displayContext = context.createDisplayContext(display)
-    @Suppress("DEPRECATION")
-    private val windowType = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        else WindowManager.LayoutParams.TYPE_PHONE
+    private val windowType = AndroidCompatPolicy.overlayWindowType(Build.VERSION.SDK_INT)
     private val windowContext = if (Build.VERSION.SDK_INT >= 30) displayContext.createWindowContext(windowType, null)
         else displayContext
     private val windows = windowContext.getSystemService(WindowManager::class.java)
@@ -89,7 +85,6 @@ internal class FloatingOverlayPanel(
     private var state = RecState.S.IDLE
     private var elapsedText = res.getString(R.string.floating_clock_zero)
     private var lastSeconds = -1L
-    private var dimAtSecond = Long.MAX_VALUE
     private var stopRequested = false
 
     private var area = DisplayArea(0, 0, 0, 0, 0, 0)
@@ -109,14 +104,20 @@ internal class FloatingOverlayPanel(
     private val faceWidth get() = if (root.width > 0) root.width else initialSize
     private val faceHeight get() = if (root.height > 0) root.height else initialSize
 
+    private fun currentTargetAlpha(): Float = ControlModePolicy.resolveCapsuleVisualState(
+        state = state,
+        controlsExpanded = face.controlsExpanded,
+        saving = stopRequested || state == RecState.S.SAVING
+    ).alpha
+
     private val idleDim = Runnable {
-        if (attached && state == RecState.S.IDLE && !dragging) fadeTo(IDLE_DIM_ALPHA)
+        if (attached && state == RecState.S.IDLE && !dragging) fadeTo(IDLE_DIM_ALPHA, animate = true)
     }
     private val collapseTimeout = Runnable {
         if (attached && active && !stopRequested) {
             collapseControls()
             syncEnabled()
-            if (!dragging) fadeTo(RECORDING_DIM_ALPHA)
+            if (!dragging) fadeTo(currentTargetAlpha(), animate = true)
         }
     }
     private val tick = object : Runnable {
@@ -124,10 +125,6 @@ internal class FloatingOverlayPanel(
             if (!attached || state != RecState.S.RECORDING) return
             val elapsed = RecState.elapsed().coerceAtLeast(0L)
             updateClock(elapsed)
-            if (lastSeconds >= dimAtSecond) {
-                dimAtSecond = Long.MAX_VALUE
-                if (!armed && !dragging) fadeTo(RECORDING_DIM_ALPHA)
-            }
             handler.postDelayed(this, (1_000L - elapsed % 1_000L).coerceAtLeast(16L))
         }
     }
@@ -165,7 +162,7 @@ internal class FloatingOverlayPanel(
         root.onEngage = {
             if (state == RecState.S.IDLE) {
                 handler.removeCallbacks(idleDim)
-                fadeTo(IDLE_ALPHA)
+                fadeTo(IDLE_ALPHA, animate = true)
             }
         }
         root.onDragStart = ::beginDrag
@@ -232,7 +229,6 @@ internal class FloatingOverlayPanel(
         state = next
         handler.removeCallbacks(tick)
         handler.removeCallbacks(idleDim)
-        dimAtSecond = Long.MAX_VALUE
         if (!idleMotion) {
             cancelSnap()
             GlassMotion.reset(face)
@@ -253,12 +249,12 @@ internal class FloatingOverlayPanel(
         when (next) {
             RecState.S.IDLE -> {
                 morphTo(0f)
-                fadeTo(IDLE_ALPHA)
+                fadeTo(IDLE_ALPHA, animate = true)
                 scheduleIdleDim()
             }
             RecState.S.COUNTDOWN -> {
                 morphTo(0f)
-                fadeTo(IDLE_ALPHA)
+                fadeTo(IDLE_ALPHA, animate = false)
             }
             RecState.S.RECORDING, RecState.S.PAUSED, RecState.S.SAVING -> {
                 if (previous == RecState.S.IDLE || previous == RecState.S.COUNTDOWN) lastSeconds = -1L
@@ -266,20 +262,16 @@ internal class FloatingOverlayPanel(
                 updateClock(RecState.elapsed().coerceAtLeast(0L))
                 when (next) {
                     RecState.S.RECORDING -> {
-                        if (previous == RecState.S.PAUSED) fadeTo(RECORDING_DIM_ALPHA)
-                        else {
-                            fadeTo(IDLE_ALPHA)
-                            dimAtSecond = lastSeconds + RECORDING_DIM_SECONDS
-                        }
+                        fadeTo(currentTargetAlpha(), animate = previous == RecState.S.PAUSED)
                         tick.run()
                     }
                     RecState.S.PAUSED -> {
-                        fadeTo(if (face.controlsExpanded) ARMED_ALPHA else RECORDING_DIM_ALPHA)
+                        fadeTo(currentTargetAlpha(), animate = true)
                     }
                     RecState.S.SAVING -> {
                         collapseControls()
                         face.showSaving(true)
-                        fadeTo(IDLE_ALPHA)
+                        fadeTo(currentTargetAlpha(), animate = false)
                     }
                     else -> Unit
                 }
@@ -319,14 +311,13 @@ internal class FloatingOverlayPanel(
             return
         }
         if (!active || dragging || stopRequested) return
-        dimAtSecond = Long.MAX_VALUE
         GlassMotion.tick(face)
         if (face.controlsExpanded) {
             collapseControls()
-            fadeTo(RECORDING_DIM_ALPHA)
+            fadeTo(currentTargetAlpha(), animate = true)
         } else {
             face.setControlsExpanded(true)
-            fadeTo(ARMED_ALPHA)
+            fadeTo(currentTargetAlpha(), animate = true)
             scheduleAutoCollapse()
         }
         syncEnabled()
@@ -340,7 +331,7 @@ internal class FloatingOverlayPanel(
         if (togglePauseRecording()) {
             if (wasPaused) {
                 collapseControls()
-                fadeTo(RECORDING_DIM_ALPHA)
+                fadeTo(ControlModePolicy.CAPSULE_RECORDING_ALPHA, animate = true)
             } else {
                 scheduleAutoCollapse()
             }
@@ -355,9 +346,10 @@ internal class FloatingOverlayPanel(
         if (stopRequested) {
             face.setControlsExpanded(false)
             face.showSaving(true)
+            fadeTo(currentTargetAlpha(), animate = false)
         } else {
             collapseControls()
-            fadeTo(RECORDING_DIM_ALPHA)
+            fadeTo(currentTargetAlpha(), animate = true)
         }
         syncEnabled()
         face.contentDescription = description()
@@ -382,19 +374,21 @@ internal class FloatingOverlayPanel(
             return
         }
         morph = ValueAnimator.ofFloat(face.expansion, target).apply {
-            duration = 260L
+            duration = 240L
             interpolator = GlassMotion.settle
             addUpdateListener { face.expandTo(it.animatedValue as Float) }
             start()
         }
     }
 
-    private fun fadeTo(alpha: Float) {
+    private fun fadeTo(alpha: Float, animate: Boolean = false) {
         root.animate().cancel()
         if (root.alpha == alpha) return
-        if (idleMotion && GlassMotion.animationsEnabled()) {
-            root.animate().alpha(alpha).setDuration(210L).setInterpolator(GlassMotion.settle).start()
-        } else root.alpha = alpha
+        if (animate && GlassMotion.animationsEnabled()) {
+            root.animate().alpha(alpha).setDuration(CAPSULE_FADE_MS).setInterpolator(GlassMotion.settle).start()
+        } else {
+            root.alpha = alpha
+        }
     }
 
     private fun scheduleIdleDim() {
@@ -406,14 +400,13 @@ internal class FloatingOverlayPanel(
         dragging = true
         cancelSnap()
         handler.removeCallbacks(idleDim)
-        dimAtSecond = Long.MAX_VALUE
         if (!stopRequested) collapseControls()
         dragX = screenLeft()
         dragY = params.y
         deltaX = 0
         deltaY = 0
         place(dragX, dragY)
-        fadeTo(IDLE_ALPHA)
+        fadeTo(IDLE_ALPHA, animate = false)
     }
 
     private fun finishDrag() {
@@ -424,7 +417,7 @@ internal class FloatingOverlayPanel(
         val span = maxY() - minY()
         val permille = if (span == 0) 0 else ((y - minY()) * 1000f / span).roundToInt()
         prefs.rememberOverlayDock(Prefs.OverlayDock(edgeX(), y, area.width, area.height, rightEdge, permille))
-        if (active) fadeTo(if (armed) ARMED_ALPHA else RECORDING_DIM_ALPHA)
+        if (active) fadeTo(currentTargetAlpha(), animate = true)
         if (!idleMotion || !GlassMotion.animationsEnabled() || left == edgeX()) {
             dock(y)
             return
@@ -508,7 +501,7 @@ internal class FloatingOverlayPanel(
         cancelSnap()
         if (active && armed && !stopRequested) {
             collapseControls()
-            fadeTo(RECORDING_DIM_ALPHA)
+            fadeTo(currentTargetAlpha(), animate = false)
         }
         if (dragging) {
             val clampedX = x.coerceIn(minX(), maxX())

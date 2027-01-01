@@ -230,9 +230,13 @@ class StartFlow(
         }
         try {
             val manager = activity.getSystemService(MediaProjectionManager::class.java)
-            val intent = if (Build.VERSION.SDK_INT >= 34 && prefs.fullOnly)
+            val intent = if (Build.VERSION.SDK_INT >= 34 &&
+                AndroidCompatPolicy.shouldForceDefaultDisplayCapture(Build.VERSION.SDK_INT, prefs.fullOnly)
+            ) {
                 manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-            else manager.createScreenCaptureIntent()
+            } else {
+                manager.createScreenCaptureIntent()
+            }
             activity.startActivityForResult(intent, PROJECTION_REQUEST)
         } catch (_: RuntimeException) {
             fail(R.string.glass_projection_launch_failed)
@@ -242,8 +246,15 @@ class StartFlow(
     fun onActivityResult(request: Int, result: Int, data: Intent?): Boolean {
         if (request != PROJECTION_REQUEST) return false
         if (!ownsRequest) return true
-        if (result == Activity.RESULT_OK && data != null) launchRecorder(result, data)
-        else fail(R.string.glass_projection_denied)
+        if (result == Activity.RESULT_OK && data != null) {
+            if (screen && !ControlModePolicy.shouldShowOverlayDuringRecording(prefs.controlMode)) {
+                RecState.captureAuthorizedPendingStart = true
+                FloatingOverlayService.hideWindowImmediately()
+            }
+            launchRecorder(result, data)
+        } else {
+            fail(R.string.glass_projection_denied)
+        }
         return true
     }
 
@@ -316,7 +327,9 @@ class StartFlow(
         prompt = null
         if (!changingConfigurations && ownsRequest) {
             ownsRequest = false
+            RecState.captureAuthorizedPendingStart = false
             RecState.releaseConsent(owner)
+            FloatingOverlayService.restoreStandbyIfEligible(activity)
         }
     }
 
@@ -329,7 +342,9 @@ class StartFlow(
         dialog = 0
         pendingCommand = null
         ownsRequest = false
+        RecState.captureAuthorizedPendingStart = false
         RecState.releaseConsent(owner)
+        FloatingOverlayService.restoreStandbyIfEligible(activity)
         onFinished(false)
     }
 }

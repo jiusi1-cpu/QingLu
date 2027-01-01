@@ -21,8 +21,8 @@
             android:importantForAccessibility="noHideDescendants">
 
             <View
-                android:layout_width="21dp"
-                android:layout_height="21dp"
+                android:layout_width="17dp"
+                android:layout_height="17dp"
                 android:layout_gravity="center"
                 android:background="@drawable/floating_dot_idle" />
         </FrameLayout>
@@ -35,24 +35,27 @@
             android:gravity="center_vertical"
             android:layoutDirection="ltr"
             android:orientation="horizontal"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp">
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp">
 
             <FrameLayout
-                android:layout_width="8dp"
-                android:layout_height="8dp">
+                android:id="@+id/floating_indicator_box"
+                android:layout_width="6dp"
+                android:layout_height="6dp"
+                android:layout_marginEnd="4dp"
+                android:visibility="gone">
 
                 <View
                     android:id="@+id/floating_recording_indicator"
-                    android:layout_width="7dp"
-                    android:layout_height="7dp"
+                    android:layout_width="5dp"
+                    android:layout_height="5dp"
                     android:layout_gravity="center"
                     android:background="@drawable/floating_dot_recording" />
 
                 <View
                     android:id="@+id/floating_stop_indicator"
-                    android:layout_width="8dp"
-                    android:layout_height="8dp"
+                    android:layout_width="6dp"
+                    android:layout_height="6dp"
                     android:layout_gravity="center"
                     android:alpha="0"
                     android:background="@drawable/floating_stop_indicator" />
@@ -62,7 +65,6 @@
                 android:id="@+id/floating_clock"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="5dp"
                 android:fontFamily="monospace"
                 android:fontFeatureSettings="'tnum' 1"
                 android:gravity="center_vertical"
@@ -71,21 +73,21 @@
                 android:text="@string/floating_clock_zero"
                 android:textColor="#F5F7FA"
                 android:textDirection="ltr"
-                android:textSize="11.5sp" />
+                android:textSize="11sp" />
 
             <LinearLayout
                 android:id="@+id/floating_actions_box"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="5dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:visibility="gone">
 
                 <ImageView
                     android:id="@+id/floating_pause_resume_btn"
-                    android:layout_width="26dp"
-                    android:layout_height="22dp"
+                    android:layout_width="24dp"
+                    android:layout_height="20dp"
                     android:background="@drawable/bg_floating_action"
                     android:clickable="true"
                     android:contentDescription="@string/action_pause"
@@ -95,9 +97,9 @@
 
                 <ImageView
                     android:id="@+id/floating_stop_btn"
-                    android:layout_width="26dp"
-                    android:layout_height="22dp"
-                    android:layout_marginStart="4dp"
+                    android:layout_width="24dp"
+                    android:layout_height="20dp"
+                    android:layout_marginStart="3dp"
                     android:background="@drawable/bg_floating_action"
                     android:clickable="true"
                     android:contentDescription="@string/monitor_stop"

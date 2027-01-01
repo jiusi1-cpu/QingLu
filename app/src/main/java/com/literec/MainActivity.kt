@@ -176,11 +176,14 @@ class MainActivity : Activity() {
         val directive = ControlModePolicy.resolveModeSelection(
             controlMode = prefs.controlMode,
             canDrawOverlays = allowed,
-            fromUser = false
+            fromUser = false,
+            recorderState = RecState.s
         )
         awaitingOverlayGrant = false
         if (directive.stopAllOverlays) {
             FloatingOverlayService.disable(this)
+        } else if (directive.hideRecordingOverlayWindow) {
+            FloatingOverlayService.hideWindowImmediately()
         } else if (directive.enablePersistentOverlay) {
             enableOverlay()
         }
@@ -349,11 +352,14 @@ class MainActivity : Activity() {
         val directive = ControlModePolicy.resolveModeSelection(
             controlMode = mode,
             canDrawOverlays = Settings.canDrawOverlays(this),
-            fromUser = fromUser
+            fromUser = fromUser,
+            recorderState = RecState.s
         )
         if (directive.stopAllOverlays) {
             awaitingOverlayGrant = false
             FloatingOverlayService.disable(this)
+        } else if (directive.hideRecordingOverlayWindow) {
+            FloatingOverlayService.hideWindowImmediately()
         }
         if (directive.enablePersistentOverlay) {
             enableOverlay()

@@ -20,6 +20,7 @@ object RecState {
     @Volatile var lastVideo = true
     @Volatile var videoProfile: VideoProfile? = null
     @Volatile var highlightCount = 0
+    @Volatile var captureAuthorizedPendingStart = false
     @Volatile private var consentOwner: String? = null
     val consentInFlight: Boolean get() = consentOwner != null
 

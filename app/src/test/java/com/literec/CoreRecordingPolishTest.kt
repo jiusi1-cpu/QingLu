@@ -1,8 +1,10 @@
 package com.literec
 
+import android.content.pm.ServiceInfo
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.view.WindowManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -413,15 +415,31 @@ class CoreRecordingPolishTest {
 
     @Test
     fun switchingToNotificationModeImmediatelyStopsPersistentAndSessionOverlays() {
-        val toNotification = ControlModePolicy.resolveModeSelection(
+        // While recording/active, switching to Notification mode immediately hides active overlays
+        val toNotificationWhileRecording = ControlModePolicy.resolveModeSelection(
             controlMode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN,
             canDrawOverlays = true,
-            fromUser = true
+            fromUser = true,
+            recorderState = RecState.S.RECORDING
         )
-        assertTrue(toNotification.stopAllOverlays)
-        assertFalse(toNotification.enablePersistentOverlay)
-        assertFalse(toNotification.promptOverlayPermission)
-        assertTrue(toNotification.checkNotificationPermission)
+        assertTrue(toNotificationWhileRecording.hideRecordingOverlayWindow)
+        assertFalse(toNotificationWhileRecording.enablePersistentOverlay)
+        assertFalse(toNotificationWhileRecording.promptOverlayPermission)
+        assertTrue(toNotificationWhileRecording.checkNotificationPermission)
+
+        // While idle with overlay permission granted, Notification mode keeps the standby ball for 1-tap start
+        val toNotificationWhileIdle = ControlModePolicy.resolveModeSelection(
+            controlMode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN,
+            canDrawOverlays = true,
+            fromUser = true,
+            recorderState = RecState.S.IDLE
+        )
+        assertTrue(toNotificationWhileIdle.enablePersistentOverlay)
+        assertFalse(toNotificationWhileIdle.stopAllOverlays)
+        assertFalse(toNotificationWhileIdle.hideRecordingOverlayWindow)
+        assertFalse(toNotificationWhileIdle.promptOverlayPermission)
+        assertTrue(toNotificationWhileIdle.checkNotificationPermission)
+
         assertFalse(ControlModePolicy.isFloatingAllowed(ControlModePolicy.MODE_NOTIFICATION_HIDDEN))
         assertFalse(
             ControlModePolicy.shouldShowSessionOverlay(
@@ -590,5 +608,214 @@ class CoreRecordingPolishTest {
         assertEquals("正在录制 · 01:25", titleAt(RecState.S.RECORDING, resumeAtUs))
         assertEquals("正在录制 · 01:26", titleAt(RecState.S.RECORDING, resumeAtUs + 1_000_000L))
         assertEquals("正在录制 · 02:00", titleAt(RecState.S.RECORDING, resumeAtUs + 35_000_000L))
+    }
+
+    @Test
+    fun notificationModeStandbyBallLifecycleHidesBeforeFirstFrameAndRestoresOnAllStopPaths() {
+        val sm = NotificationOverlayStateMachine()
+        sm.configure(
+            mode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN,
+            overlayPermissionGranted = true
+        )
+
+        // 1) Idle with overlay permission -> standby ball is visible for 1-tap start in games
+        assertTrue(sm.isOverlayWindowVisible)
+        assertTrue(
+            ControlModePolicy.shouldShowStandbyBallInIdle(
+                controlMode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN,
+                canDrawOverlays = true,
+                recorderState = RecState.S.IDLE
+            )
+        )
+
+        // 2) Capture authorized -> ball immediately disappears + 150ms clear-screen buffer before frame 1
+        val clearBufferMs = sm.onCaptureAuthorized(nowMs = 2_000L, screenCapture = true)
+        assertFalse(sm.isOverlayWindowVisible)
+        assertEquals(150L, clearBufferMs)
+        assertEquals(2_000L, sm.lastHiddenAtMs)
+        val deadlineMs = ControlModePolicy.computeCaptureStartDeadlineMs(
+            projecting = true,
+            screenCapture = true,
+            controlMode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN,
+            consentAtMs = 1_700L,
+            nowMs = 2_020L,
+            postConsentDelayMs = 400L,
+            lastOverlayHiddenAtMs = sm.lastHiddenAtMs,
+            overlayClearDelayMs = 150L
+        )
+        assertEquals(2_150L, deadlineMs)
+
+        // Injectable 0ms clear delay works cleanly for fast test setups
+        val zeroDelaySm = NotificationOverlayStateMachine(clearDelayMs = 0L).apply {
+            configure(ControlModePolicy.MODE_NOTIFICATION_HIDDEN, overlayPermissionGranted = true)
+        }
+        assertEquals(0L, zeroDelaySm.onCaptureAuthorized(nowMs = 500L, screenCapture = true))
+        assertFalse(zeroDelaySm.isOverlayWindowVisible)
+
+        // 3) Countdown -> Recording -> Pause -> Resume -> Saving: 100% zero floating window
+        sm.onCountdownStarted()
+        assertFalse(sm.isOverlayWindowVisible)
+        sm.onRecordingStarted()
+        assertFalse(sm.isOverlayWindowVisible)
+        sm.onPaused()
+        assertFalse(sm.isOverlayWindowVisible)
+        sm.onResumed()
+        assertFalse(sm.isOverlayWindowVisible)
+        sm.onSaving()
+        assertFalse(sm.isOverlayWindowVisible)
+
+        // 4) Normal stop automatically restores standby ball
+        sm.onStoppedOrAborted()
+        assertTrue(sm.isOverlayWindowVisible)
+
+        // 5) Next session interrupted by abnormal MediaProjection.Callback.onStop() also restores standby ball
+        assertEquals(150L, sm.onCaptureAuthorized(nowMs = 9_000L, screenCapture = true))
+        sm.onRecordingStarted()
+        assertFalse(sm.isOverlayWindowVisible)
+        sm.onStoppedOrAborted() // abnormal onStop / low-storage stop cleanup
+        assertTrue(sm.isOverlayWindowVisible)
+    }
+
+    @Test
+    fun notificationModeWithoutOverlayPermissionDegradesGracefullyWithoutPromptOrCrash() {
+        val directive = ControlModePolicy.resolveModeSelection(
+            controlMode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN,
+            canDrawOverlays = false,
+            fromUser = true,
+            recorderState = RecState.S.IDLE
+        )
+        assertFalse(directive.promptOverlayPermission)
+        assertFalse(directive.enablePersistentOverlay)
+        assertTrue(directive.stopAllOverlays)
+        assertTrue(directive.checkNotificationPermission)
+        assertFalse(
+            ControlModePolicy.shouldPromptOverlayPermissionOnStart(
+                controlMode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN,
+                canDrawOverlays = false,
+                alreadyConsidered = false
+            )
+        )
+
+        val sm = NotificationOverlayStateMachine()
+        sm.configure(
+            mode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN,
+            overlayPermissionGranted = false
+        )
+        assertFalse(sm.isOverlayWindowVisible)
+        assertEquals(0L, sm.onCaptureAuthorized(nowMs = 1_000L, screenCapture = true))
+        sm.onRecordingStarted()
+        assertFalse(sm.isOverlayWindowVisible)
+        sm.onPaused()
+        assertFalse(sm.isOverlayWindowVisible)
+        sm.onStoppedOrAborted()
+        assertFalse(sm.isOverlayWindowVisible)
+    }
+
+    @Test
+    fun floatingCapsuleMinimalistHighTransparencyAndExpandAutoCollapseTransitions() {
+        // 1) Normal recording state: pure compact clock, high transparency (0.32..0.42), no extra buttons or dot
+        val compactRecording = ControlModePolicy.resolveCapsuleVisualState(
+            state = RecState.S.RECORDING,
+            controlsExpanded = false
+        )
+        assertTrue(compactRecording.alpha in 0.32f..0.42f)
+        assertFalse(compactRecording.showActionButtons)
+        assertFalse(compactRecording.showStatusDot)
+        assertFalse(compactRecording.amberClock)
+        assertTrue(compactRecording.compactHeight)
+
+        // 2) Normal paused state: compact frozen amber clock, high transparency (0.32..0.42), no buttons
+        val compactPaused = ControlModePolicy.resolveCapsuleVisualState(
+            state = RecState.S.PAUSED,
+            controlsExpanded = false
+        )
+        assertTrue(compactPaused.alpha in 0.32f..0.42f)
+        assertFalse(compactPaused.showActionButtons)
+        assertFalse(compactPaused.showStatusDot)
+        assertTrue(compactPaused.amberClock)
+        assertTrue(compactPaused.compactHeight)
+
+        // 3) Tap to expand: high readability (0.90..0.95) with Pause/Resume & Stop controls
+        val expandedRecording = ControlModePolicy.resolveCapsuleVisualState(
+            state = RecState.S.RECORDING,
+            controlsExpanded = true
+        )
+        assertTrue(expandedRecording.alpha in 0.90f..0.95f)
+        assertTrue(expandedRecording.showActionButtons)
+        assertTrue(expandedRecording.showStatusDot)
+        assertFalse(expandedRecording.compactHeight)
+
+        val expandedPaused = ControlModePolicy.resolveCapsuleVisualState(
+            state = RecState.S.PAUSED,
+            controlsExpanded = true
+        )
+        assertTrue(expandedPaused.alpha in 0.90f..0.95f)
+        assertTrue(expandedPaused.showActionButtons)
+        assertTrue(expandedPaused.amberClock)
+        assertFalse(expandedPaused.compactHeight)
+
+        // 4) Auto-collapse after 3s timeout returns to compact low-alpha timer
+        assertEquals(3_000L, ControlModePolicy.CAPSULE_AUTO_COLLAPSE_MS)
+        val afterCollapse = ControlModePolicy.resolveCapsuleVisualState(
+            state = RecState.S.RECORDING,
+            controlsExpanded = false
+        )
+        assertEquals(compactRecording, afterCollapse)
+    }
+
+    @Test
+    fun android7To17ApiCompatibilityBoundariesMatchPlatformRules() {
+        // Android 7.0–7.1 (API 24–25): TYPE_PHONE, no notification channels, legacy storage, mic/mute fallback
+        for (sdk in listOf(24, 25)) {
+            @Suppress("DEPRECATION")
+            assertEquals(WindowManager.LayoutParams.TYPE_PHONE, AndroidCompatPolicy.overlayWindowType(sdk))
+            assertFalse(AndroidCompatPolicy.supportsNotificationChannels(sdk))
+            assertTrue(AndroidCompatPolicy.requiresLegacyWriteStoragePermission(sdk))
+            assertFalse(AndroidCompatPolicy.supportsAudioPlaybackCapture(sdk))
+            assertFalse(AndroidCompatPolicy.requiresRuntimePostNotifications(sdk))
+            assertFalse(AndroidCompatPolicy.requiresExplicitReceiverExportFlags(sdk))
+            assertEquals(0, AndroidCompatPolicy.recorderForegroundServiceTypes(sdk, projecting = true, captureMic = true))
+        }
+
+        // Android 8.0–9 (API 26–28): TYPE_APPLICATION_OVERLAY, notification channels, legacy storage, no AudioPlaybackCapture
+        for (sdk in listOf(26, 27, 28)) {
+            assertEquals(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, AndroidCompatPolicy.overlayWindowType(sdk))
+            assertTrue(AndroidCompatPolicy.supportsNotificationChannels(sdk))
+            assertTrue(AndroidCompatPolicy.requiresLegacyWriteStoragePermission(sdk))
+            assertFalse(AndroidCompatPolicy.supportsAudioPlaybackCapture(sdk))
+            assertFalse(AndroidCompatPolicy.requiresRuntimePostNotifications(sdk))
+        }
+
+        // Android 10–12L (API 29–32): AudioPlaybackCapture supported, scoped storage, no POST_NOTIFICATIONS runtime perm
+        for (sdk in 29..32) {
+            assertEquals(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, AndroidCompatPolicy.overlayWindowType(sdk))
+            assertTrue(AndroidCompatPolicy.supportsAudioPlaybackCapture(sdk))
+            assertFalse(AndroidCompatPolicy.requiresLegacyWriteStoragePermission(sdk))
+            assertFalse(AndroidCompatPolicy.requiresRuntimePostNotifications(sdk))
+            val expectedFgs = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                if (sdk >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+            assertEquals(expectedFgs, AndroidCompatPolicy.recorderForegroundServiceTypes(sdk, projecting = true, captureMic = true))
+        }
+
+        // Android 13 (API 33): runtime POST_NOTIFICATIONS + explicit receiver export flags
+        assertTrue(AndroidCompatPolicy.requiresRuntimePostNotifications(33))
+        assertTrue(AndroidCompatPolicy.requiresExplicitReceiverExportFlags(33))
+        assertEquals(0, AndroidCompatPolicy.overlayForegroundServiceType(33))
+        assertFalse(AndroidCompatPolicy.shouldForceDefaultDisplayCapture(33, fullScreenOnlyOptIn = true))
+
+        // Android 14–17 (API 34–37): mediaProjection|microphone FGS, specialUse overlay FGS,
+        // and default createScreenCaptureIntent() keeps native single-app vs entire-screen options
+        for (sdk in 34..37) {
+            assertEquals(
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                AndroidCompatPolicy.recorderForegroundServiceTypes(sdk, projecting = true, captureMic = true)
+            )
+            assertEquals(
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                AndroidCompatPolicy.overlayForegroundServiceType(sdk)
+            )
+            assertFalse(AndroidCompatPolicy.shouldForceDefaultDisplayCapture(sdk))
+            assertTrue(AndroidCompatPolicy.shouldForceDefaultDisplayCapture(sdk, fullScreenOnlyOptIn = true))
+        }
     }
 }

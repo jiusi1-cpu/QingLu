@@ -16,14 +16,15 @@ import android.os.Build
 import android.provider.Settings
 
 internal object Platform {
-    val playbackCapture get() = Build.VERSION.SDK_INT >= 29
-    val legacyStorage get() = Build.VERSION.SDK_INT <= 28
+    val playbackCapture get() = AndroidCompatPolicy.supportsAudioPlaybackCapture(Build.VERSION.SDK_INT)
+    val legacyStorage get() = AndroidCompatPolicy.requiresLegacyWriteStoragePermission(Build.VERSION.SDK_INT)
 
     fun granted(context: Context, permission: String) =
         context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     fun notificationsMissing(context: Context): Boolean =
-        Build.VERSION.SDK_INT >= 33 && !granted(context, Manifest.permission.POST_NOTIFICATIONS)
+        AndroidCompatPolicy.requiresRuntimePostNotifications(Build.VERSION.SDK_INT) &&
+            !granted(context, Manifest.permission.POST_NOTIFICATIONS)
 
     fun areAppNotificationsEnabled(context: Context): Boolean =
         context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() != false
@@ -104,7 +105,7 @@ internal object Platform {
         if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
 
     fun promote(service: Service, id: Int, notification: Notification, types: Int) {
-        if (Build.VERSION.SDK_INT >= 29) service.startForeground(id, notification, types)
+        if (Build.VERSION.SDK_INT >= 29 && types != 0) service.startForeground(id, notification, types)
         else service.startForeground(id, notification)
     }
 

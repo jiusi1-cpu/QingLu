@@ -87,7 +87,7 @@ class Prefs(ctx: Context) {
     // Library
     var sortKey by P("sort", 0)               // 0 date, 1 size, 2 duration
 
-    // Interface size in percent, and screen-capture prompt style (Android 14+)
+    // Interface size in percent, and screen-capture prompt style (Android 14+, default false to keep single-app/entire-screen selector)
     var uiScale by P("uiscale", 125)
-    var fullOnly by P("fullonly", true)
+    var fullOnly by P("full_screen_only", false)
 }

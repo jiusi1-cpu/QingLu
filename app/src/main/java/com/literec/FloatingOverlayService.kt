@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Handler
@@ -18,22 +17,33 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 
-/** Owns the window. RecorderService owns the projection, codecs, and output. */
+/** Owns the floating window (standby ball in both modes when permitted; compact timer capsule in Floating mode). */
 class FloatingOverlayService : Service() {
     companion object {
         private const val CHANNEL = "floating_controls"
         private const val NOTIFICATION_ID = 3
         @Volatile var isRunning = false
             private set
+        @Volatile var lastWindowHiddenElapsedMs = 0L
+            private set
         @Volatile private var activeInstance: FloatingOverlayService? = null
+
+        val isWindowAttached: Boolean
+            get() = activeInstance?.hasAttachedPanel() == true
 
         fun enable(context: Context): Boolean {
             val prefs = Prefs(context)
-            if (!ControlModePolicy.isFloatingAllowed(prefs.controlMode) || !Settings.canDrawOverlays(context)) {
+            if (!Settings.canDrawOverlays(context)) {
                 disable(context)
                 return false
             }
             prefs.persistentOverlay = true
+            val instance = activeInstance
+            if (instance != null && isRunning) {
+                instance.syncWindowVisibility()
+                RecState.post()
+                return true
+            }
             return try {
                 if (Platform.startForegroundService(context, Intent(context, FloatingOverlayService::class.java)) == null) {
                     throw IllegalStateException("Floating overlay service is unavailable")
@@ -46,6 +56,35 @@ class FloatingOverlayService : Service() {
                 isRunning = false
                 RecState.post()
                 false
+            }
+        }
+
+        /**
+         * Synchronously removes the floating ball/window from WindowManager without killing
+         * the service, so SurfaceFlinger clears before frame 1 and the ball restores on IDLE.
+         */
+        fun hideWindowImmediately(): Boolean {
+            val instance = activeInstance ?: return false
+            return if (Looper.myLooper() == Looper.getMainLooper()) {
+                instance.hidePanelImmediately()
+            } else {
+                instance.main.post { instance.hidePanelImmediately() }
+                true
+            }
+        }
+
+        /** Automatically restores the idle standby ball after recording stops when overlay permission is granted. */
+        fun restoreStandbyIfEligible(context: Context) {
+            if (RecState.s != RecState.S.IDLE || !Settings.canDrawOverlays(context)) return
+            val instance = activeInstance
+            if (instance != null && isRunning) {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    instance.syncWindowVisibility()
+                } else {
+                    instance.main.post { instance.syncWindowVisibility() }
+                }
+            } else {
+                runCatching { enable(context) }
             }
         }
 
@@ -81,6 +120,8 @@ class FloatingOverlayService : Service() {
         }
     }
 
+    internal fun hasAttachedPanel(): Boolean = panel != null
+
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
@@ -107,26 +148,22 @@ class FloatingOverlayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
             if (!foreground) {
-                val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                else 0
+                val type = AndroidCompatPolicy.overlayForegroundServiceType(Build.VERSION.SDK_INT)
                 notifiedBusy = RecState.s != RecState.S.IDLE
                 Platform.promote(this, NOTIFICATION_ID, notification(notifiedBusy), type)
                 foreground = true
             }
-            if (!ControlModePolicy.isFloatingAllowed(prefs.controlMode) || !Settings.canDrawOverlays(this)) {
+            if (!Settings.canDrawOverlays(this)) {
                 prefs.persistentOverlay = false
                 isRunning = false
-                panel?.dismiss()
-                panel = null
+                hidePanelImmediately()
                 RecState.post()
                 stopSelf(startId)
                 return START_NOT_STICKY
             }
             prefs.persistentOverlay = true
             isRunning = true
-            if (panel == null) {
-                showPanel()
-            }
+            syncWindowVisibility()
             if (appOps == null) {
                 RecState.listeners.add(listener)
                 appOps = getSystemService(AppOpsManager::class.java).also {
@@ -145,7 +182,35 @@ class FloatingOverlayService : Service() {
         return START_STICKY
     }
 
+    internal fun syncWindowVisibility() {
+        val canDraw = Settings.canDrawOverlays(this)
+        if (!canDraw) {
+            hidePanelImmediately()
+            return
+        }
+        val shouldAttach = ControlModePolicy.shouldAttachOverlayWindow(
+            controlMode = prefs.controlMode,
+            canDrawOverlays = true,
+            recorderState = RecState.s,
+            captureAuthorizedPendingStart = RecState.captureAuthorizedPendingStart
+        )
+        if (shouldAttach) {
+            if (panel == null) showPanel() else panel?.render()
+        } else {
+            hidePanelImmediately()
+        }
+    }
+
+    internal fun hidePanelImmediately(): Boolean {
+        val existing = panel ?: return false
+        panel = null
+        existing.dismiss()
+        lastWindowHiddenElapsedMs = SystemClock.elapsedRealtime()
+        return true
+    }
+
     private fun showPanel() {
+        recoveryAttempted = false
         val dock = FloatingOverlayPanel(
             this,
             prefs,
@@ -157,10 +222,7 @@ class FloatingOverlayService : Service() {
                 )
             },
             { send(RecorderService.ACTION_STOP) },
-            {
-                prefs.controlMode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN
-                disable(this)
-            },
+            { disable(this) },
             ::recoverPanel
         )
         panel = dock
@@ -175,11 +237,13 @@ class FloatingOverlayService : Service() {
         }
         recoveryAttempted = true
         main.postDelayed({
-            if (panel != null || !ControlModePolicy.isFloatingAllowed(prefs.controlMode)) return@postDelayed
-            if (!Settings.canDrawOverlays(this)) {
-                disable(this)
-                return@postDelayed
-            }
+            val wantWindow = ControlModePolicy.shouldAttachOverlayWindow(
+                controlMode = prefs.controlMode,
+                canDrawOverlays = Settings.canDrawOverlays(this),
+                recorderState = RecState.s,
+                captureAuthorizedPendingStart = RecState.captureAuthorizedPendingStart
+            )
+            if (panel != null || !wantWindow) return@postDelayed
             try { showPanel() } catch (e: RuntimeException) {
                 Log.w("LiteRec", "Could not restore floating controls", e)
                 disable(this)
@@ -211,11 +275,11 @@ class FloatingOverlayService : Service() {
     }
 
     private fun refresh() {
-        if (!ControlModePolicy.isFloatingAllowed(prefs.controlMode)) {
+        if (!Settings.canDrawOverlays(this)) {
             disable(this)
             return
         }
-        panel?.render()
+        syncWindowVisibility()
         val busy = RecState.s != RecState.S.IDLE
         if (foreground && busy != notifiedBusy) {
             notifiedBusy = busy
@@ -229,7 +293,11 @@ class FloatingOverlayService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val status = if (busy) R.string.glass_overlay_running_notification else R.string.glass_overlay_ready_notification
+        val status = when {
+            !busy -> R.string.glass_overlay_ready_notification
+            ControlModePolicy.shouldShowOverlayDuringRecording(prefs.controlMode) -> R.string.glass_overlay_running_notification
+            else -> R.string.rec_status_recording
+        }
         return Platform.notification(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notif)
             .setContentTitle(getString(R.string.glass_overlay_notification))
@@ -244,8 +312,7 @@ class FloatingOverlayService : Service() {
     private fun shutdownImmediately() {
         isRunning = false
         main.removeCallbacksAndMessages(null)
-        panel?.dismiss()
-        panel = null
+        hidePanelImmediately()
         if (foreground) {
             foreground = false
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
@@ -259,8 +326,7 @@ class FloatingOverlayService : Service() {
         RecState.listeners.remove(listener)
         appOps?.stopWatchingMode(permissionListener)
         main.removeCallbacksAndMessages(null)
-        panel?.dismiss()
-        panel = null
+        hidePanelImmediately()
         if (foreground) {
             foreground = false
             stopForeground(STOP_FOREGROUND_REMOVE)
