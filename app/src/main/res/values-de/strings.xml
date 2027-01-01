@@ -183,4 +183,5 @@
     <string name="editor_discard">Verwerfen</string>
     <string name="editor_keep_editing">Weiter bearbeiten</string>
     <string name="rec_hardware_encoder_unavailable">Kein nutzbarer Hardware-Videocodec. Wähle eine niedrigere Auflösung oder nimm nur Ton auf.</string>
+    <string name="monitor_capability_hint">Gerätemax. · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
 </resources>

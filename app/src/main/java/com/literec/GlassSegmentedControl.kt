@@ -36,6 +36,7 @@ class GlassSegmentedControl @JvmOverloads constructor(
         gravity = Gravity.CENTER_VERTICAL
     }
     private val buttons = ArrayList<RadioButton>()
+    private val optionEnabled = ArrayList<Boolean>()
     private val frame = RectF()
     private val sheenFrame = RectF()
     private val shaderMatrix = Matrix()
@@ -65,20 +66,30 @@ class GlassSegmentedControl @JvmOverloads constructor(
         addView(choices, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
-    fun setOptions(labels: List<CharSequence>, monospace: Boolean) {
+    fun setOptions(
+        labels: List<CharSequence>,
+        monospace: Boolean,
+        descriptions: List<CharSequence>? = null
+    ) {
         shift?.cancel()
         press?.cancel()
         choices.removeAllViews()
         buttons.clear()
+        optionEnabled.clear()
         selectedIndex = -1
         position = -1f
         stretch = 0f
         pressScale = 1f
+        val compact = labels.size > 4
+        val textSp = if (compact) 13.5f else 15f
+        val edgePadding = (if (compact) 2.5f else 4f) * density
         labels.forEachIndexed { index, label ->
+            optionEnabled.add(true)
             val button = RadioButton(context).apply {
                 text = label
+                contentDescription = descriptions?.getOrNull(index) ?: label
                 typeface = if (monospace) Typeface.MONOSPACE else Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp)
                 includeFontPadding = false
                 gravity = Gravity.CENTER
                 buttonDrawable = null
@@ -94,14 +105,13 @@ class GlassSegmentedControl @JvmOverloads constructor(
                 letterSpacing = 0f
                 isSaveEnabled = false
                 setOnClickListener {
-                    if (index == selectedIndex) return@setOnClickListener
+                    if (!isOptionInteractive(index) || index == selectedIndex) return@setOnClickListener
                     GlassMotion.tick(this)
                     setSelection(index, animate = true)
                     onSelectionChanged?.invoke(index)
                 }
             }
             val labelWidth = button.paint.measureText(label.toString())
-            val edgePadding = 4 * density
             button.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
                 val available = right - left - 2 * edgePadding
                 if (available > 0 && labelWidth > 0) {
@@ -117,9 +127,27 @@ class GlassSegmentedControl @JvmOverloads constructor(
         invalidate()
     }
 
+    fun setEnabledStates(states: List<Boolean>) {
+        require(states.size == buttons.size)
+        var changed = false
+        for (i in states.indices) {
+            if (optionEnabled[i] != states[i]) {
+                optionEnabled[i] = states[i]
+                changed = true
+            }
+        }
+        if (changed) renderLabels()
+    }
+
+    private fun isOptionInteractive(index: Int): Boolean =
+        isEnabled && index in optionEnabled.indices && optionEnabled[index]
+
     fun setSelection(index: Int, animate: Boolean = false) {
         require(index == -1 || index in buttons.indices)
-        if (index == selectedIndex && animate) return
+        if (index == selectedIndex && (animate || shift?.isRunning == true || position == index.toFloat())) {
+            renderLabels()
+            return
+        }
         selectedIndex = index
         renderLabels()
         shift?.cancel()
@@ -159,10 +187,16 @@ class GlassSegmentedControl @JvmOverloads constructor(
 
     private fun renderLabels() {
         for ((index, child) in buttons.withIndex()) {
+            val optEnabled = optionEnabled.getOrElse(index) { true }
+            val interactive = isEnabled && optEnabled
             val selected = index == selectedIndex
             child.isChecked = selected
-            child.isEnabled = isEnabled
+            child.isEnabled = interactive
+            child.isClickable = interactive
+            child.isFocusable = interactive
+            child.alpha = if (optEnabled) 1f else 0.42f
             child.setTextColor(when {
+                !optEnabled -> 0xFF6E7894.toInt()
                 !isEnabled -> 0xFF8992AF.toInt()
                 selected -> 0xFFF5F7FF.toInt()
                 else -> 0xFFB5BFD9.toInt()
@@ -171,6 +205,7 @@ class GlassSegmentedControl @JvmOverloads constructor(
     }
 
     private fun pressThumb(down: Boolean) {
+        if (!down && pressScale == 1f && press == null) return
         press?.cancel()
         val target = if (down) .94f else 1f
         if (!motionActive) return

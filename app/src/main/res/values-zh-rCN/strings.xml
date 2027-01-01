@@ -183,4 +183,5 @@
     <string name="editor_discard">放弃</string>
     <string name="editor_keep_editing">继续编辑</string>
     <string name="rec_hardware_encoder_unavailable">当前没有可用的硬件视频编码器。请降低分辨率，或改用仅录音。</string>
+    <string name="monitor_capability_hint">设备上限 · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
 </resources>

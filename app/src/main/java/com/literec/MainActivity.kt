@@ -25,9 +25,9 @@ class MainActivity : Activity() {
         const val OVERLAY_NOTIFICATION_REQUEST = 43
     }
 
-    private val frameRates = listOf(60, 90, 120)
-    private val bitrates = listOf(15, 25, 40)
-    private val resolutions = listOf(1080, 1440, 0)
+    private val frameRates = DeviceRecordingCapabilities.FPS_PRESETS
+    private val bitrates = DeviceRecordingCapabilities.BITRATE_PRESETS_MBPS
+    private val resolutions = DeviceRecordingCapabilities.RESOLUTION_PRESETS
     private val hevcCaps by lazy { Caps.video(Caps.HEVC) }
     private val avcCaps by lazy { Caps.video(Caps.AVC) }
     private val microphoneIndex = if (Platform.playbackCapture) 1 else 0
@@ -38,6 +38,7 @@ class MainActivity : Activity() {
     private lateinit var mark: Button
     private lateinit var quality: TextView
     private lateinit var detail: TextView
+    private lateinit var capabilityHint: TextView
     private lateinit var resolution: GlassSegmentedControl
     private lateinit var fps: GlassSegmentedControl
     private lateinit var bitrate: GlassSegmentedControl
@@ -80,6 +81,7 @@ class MainActivity : Activity() {
         mark = findViewById(R.id.monitor_highlight)
         quality = findViewById(R.id.monitor_quality)
         detail = findViewById(R.id.monitor_detail)
+        capabilityHint = findViewById(R.id.monitor_capability_hint)
         resolution = findViewById(R.id.monitor_resolution_group)
         fps = findViewById(R.id.monitor_fps_group)
         bitrate = findViewById(R.id.monitor_bitrate_group)
@@ -155,10 +157,7 @@ class MainActivity : Activity() {
         RecState.listeners.add(listener)
         record.setMotionActive(true)
         for (segment in segments) segment.setMotionActive(true)
-        updateRequestedSize()
-        resolution.setSelection(resolutions.indexOf(prefs.resolution))
-        fps.setSelection(frameRates.indexOf(prefs.fps))
-        bitrate.setSelection(bitrates.indexOf(prefs.bitrateMbps))
+        syncCapabilitiesAndSelections(animateDowngrade = false)
         audio.setSelection(if (prefs.mic) microphoneIndex else 1 - microphoneIndex)
 
         val allowed = Settings.canDrawOverlays(this)
@@ -221,19 +220,79 @@ class MainActivity : Activity() {
         resolution.setOptions(listOf(
             R.string.monitor_resolution_1080, R.string.monitor_resolution_1440, R.string.monitor_resolution_native
         ).map(::getText), false)
-        fps.setOptions(listOf(R.string.monitor_fps_60, R.string.monitor_fps_90, R.string.monitor_fps_120).map(::getText), true)
-        bitrate.setOptions(listOf(R.string.monitor_bitrate_15, R.string.monitor_bitrate_25, R.string.monitor_bitrate_40).map(::getText), true)
+        fps.setOptions(
+            listOf(
+                R.string.monitor_fps_60, R.string.monitor_fps_90, R.string.monitor_fps_120,
+                R.string.monitor_fps_144, R.string.monitor_fps_165, R.string.monitor_fps_185
+            ).map(::getText),
+            monospace = true,
+            descriptions = frameRates.map { getString(R.string.settings_fps_value, it) }
+        )
+        bitrate.setOptions(
+            listOf(
+                R.string.monitor_bitrate_15, R.string.monitor_bitrate_25, R.string.monitor_bitrate_40,
+                R.string.monitor_bitrate_60, R.string.monitor_bitrate_80, R.string.monitor_bitrate_100
+            ).map(::getText),
+            monospace = true,
+            descriptions = bitrates.map { getString(R.string.monitor_mbps, it.toString()) }
+        )
         val audioOptions = if (Platform.playbackCapture) listOf(R.string.monitor_audio_internal, R.string.monitor_audio_dual)
             else listOf(R.string.compat_audio_mic, R.string.compat_audio_mute)
         audio.setOptions(audioOptions.map(::getText), false)
         resolution.onSelectionChanged = {
             prefs.resolution = resolutions[it]
-            updateRequestedSize()
-            render()
+            syncCapabilitiesAndSelections(animateDowngrade = true)
+            render(animateSummary = true)
         }
         fps.onSelectionChanged = { prefs.fps = frameRates[it]; render(animateSummary = true) }
         bitrate.onSelectionChanged = { prefs.bitrateMbps = bitrates[it]; render(animateSummary = true) }
         audio.onSelectionChanged = { prefs.mic = it == microphoneIndex }
+    }
+
+    private fun syncCapabilitiesAndSelections(animateDowngrade: Boolean) {
+        val caps = DeviceRecordingCapabilities.get(this, includeHevc = prefs.hevc)
+        val keepCustomRes = prefs.resolution !in resolutions &&
+            prefs.resolution in listOf(480, 720, 2160) &&
+            caps.isResolutionSupported(prefs.resolution)
+        val keepCustomFps = prefs.fps == 30
+        val keepAutoBitrate = prefs.bitrateMbps == 0
+
+        val initialResolved = caps.resolvePresetSelection(prefs.resolution, prefs.fps, prefs.bitrateMbps)
+        if (!keepCustomRes && prefs.resolution != initialResolved.resolution) {
+            prefs.resolution = initialResolved.resolution
+        }
+
+        val activeFpsList = caps.enabledFrameRates(prefs.resolution)
+        if (!keepCustomFps && prefs.fps !in activeFpsList) {
+            prefs.fps = activeFpsList.lastOrNull { it <= prefs.fps } ?: activeFpsList.first()
+        }
+
+        val activeBitrates = caps.enabledBitratesMbps()
+        if (!keepAutoBitrate && prefs.bitrateMbps !in activeBitrates) {
+            val withinHardwareCap = prefs.bitrateMbps > 0 &&
+                prefs.bitrateMbps !in bitrates &&
+                DeviceRecordingCapabilities.isBitrateSupported(prefs.bitrateMbps, caps.maxHardwareBitrateBps)
+            if (!withinHardwareCap) {
+                prefs.bitrateMbps = activeBitrates.lastOrNull { it <= prefs.bitrateMbps } ?: activeBitrates.first()
+            }
+        }
+
+        resolution.setEnabledStates(caps.resolutionOptionStates())
+        fps.setEnabledStates(caps.fpsOptionStates(prefs.resolution))
+        bitrate.setEnabledStates(caps.bitrateOptionStates())
+
+        resolution.setSelection(resolutions.indexOf(prefs.resolution), animate = animateDowngrade)
+        fps.setSelection(frameRates.indexOf(prefs.fps), animate = animateDowngrade)
+        bitrate.setSelection(bitrates.indexOf(prefs.bitrateMbps), animate = animateDowngrade)
+
+        capabilityHint.text = getString(
+            R.string.monitor_capability_hint,
+            caps.nativeWidth,
+            caps.nativeHeight,
+            caps.displayRefreshRateRoundedHz,
+            caps.maxHardwareBitrateMbps
+        )
+        updateRequestedSize()
     }
 
     private fun updateRequestedSize() {

@@ -183,4 +183,5 @@
     <string name="editor_discard">Descartar</string>
     <string name="editor_keep_editing">Continuar editando</string>
     <string name="rec_hardware_encoder_unavailable">Nenhum codificador de vídeo por hardware disponível. Reduza a resolução ou grave apenas o áudio.</string>
+    <string name="monitor_capability_hint">Máx. do dispositivo · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
 </resources>

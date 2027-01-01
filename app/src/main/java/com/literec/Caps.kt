@@ -118,7 +118,7 @@ object Caps {
                 val caps = capabilities(codec, mime) ?: continue
                 val (w, h) = size(native, short, p.orientation, caps, long, minimumAlignment)
                 if (w <= 0 || h <= 0) continue
-                val supported = runCatching { caps.areSizeAndRateSupported(w, h, fps.toDouble()) }.getOrDefault(false)
+                val supported = DeviceRecordingCapabilities.supportsVideoCapabilities(caps, w, h, fps)
                 if (!supported) continue
                 val bpp = if (mime == HEVC) 0.045 else 0.07
                 val bitrate = if (p.bitrateMbps > 0) p.bitrateMbps * 1_000_000L
@@ -136,6 +136,10 @@ object Caps {
 
         append(requestedMime, p.resolution, Int.MAX_VALUE, p.fps)
         if (requestedMime != AVC) append(AVC, p.resolution, Int.MAX_VALUE, p.fps)
+        for (fallbackFps in listOf(144, 120, 90, 60).filter { it < p.fps }) {
+            append(requestedMime, p.resolution, Int.MAX_VALUE, fallbackFps)
+            if (requestedMime != AVC) append(AVC, p.resolution, Int.MAX_VALUE, fallbackFps)
+        }
         val rates = listOf(min(p.fps, 60), min(p.fps, 30), min(p.fps, 24)).distinct()
         val fallbackSizes = listOf(1080 to 1920, 720 to 1280, 480 to 854)
         for (fps in rates) {

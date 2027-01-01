@@ -183,4 +183,5 @@
     <string name="editor_discard">捨棄</string>
     <string name="editor_keep_editing">繼續編輯</string>
     <string name="rec_hardware_encoder_unavailable">目前沒有可用的硬體影片編碼器。請降低解析度，或改成僅錄音。</string>
+    <string name="monitor_capability_hint">裝置上限 · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
 </resources>

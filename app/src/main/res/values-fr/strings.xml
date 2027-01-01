@@ -183,4 +183,5 @@
     <string name="editor_discard">Abandonner</string>
     <string name="editor_keep_editing">Continuer à modifier</string>
     <string name="rec_hardware_encoder_unavailable">Aucun encodeur vidéo matériel utilisable. Réduisez la résolution ou enregistrez uniquement le son.</string>
+    <string name="monitor_capability_hint">Max. de l’appareil · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
 </resources>

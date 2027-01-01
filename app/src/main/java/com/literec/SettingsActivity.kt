@@ -112,13 +112,14 @@ class SettingsActivity : Activity() {
         val n = Caps.screenSize(this)
         val ns = min(n.x, n.y)
         val v = Caps.video(codecMime())
+        val caps = DeviceRecordingCapabilities.get(this, includeHevc = p.hevc)
         val (nw, nh) = Caps.size(n, 0, p.orientation, v)
         val out = ArrayList<Pair<Int, String>>()
         out.add(0 to getString(R.string.settings_native_resolution, nw, nh))
-        listOf(2160 to "4K", 1440 to "1440p", 1080 to "1080p", 720 to "720p", 480 to "480p").forEach { (s, l) ->
-            if (s < ns || s == p.resolution) {
+        listOf(2160 to "4K", 1440 to "2K (1440p)", 1080 to "1080p", 720 to "720p", 480 to "480p").forEach { (s, l) ->
+            if (s <= ns || s == p.resolution) {
                 val (w, h) = Caps.size(n, s, p.orientation, v)
-                if (s == p.resolution || v == null || v.isSizeSupported(w, h)) {
+                if (s == p.resolution || caps.isSizeAndRateSupported(w, h, 60)) {
                     out.add(s to getString(R.string.settings_resolution_size, l, w, h))
                 }
             }
@@ -129,9 +130,11 @@ class SettingsActivity : Activity() {
     private fun fpsOptions(): List<Pair<Int, String>> {
         val n = Caps.screenSize(this)
         val v = Caps.video(codecMime())
+        val caps = DeviceRecordingCapabilities.get(this, includeHevc = p.hevc)
         val (w, h) = Caps.size(n, p.resolution, p.orientation, v)
-        val ok = listOf(30, 60, 90, 120).filter { f ->
-            v == null || try { v.areSizeAndRateSupported(w, h, f.toDouble()) } catch (e: Exception) { false }
+        val ok = (listOf(30) + DeviceRecordingCapabilities.FPS_PRESETS).filter { f ->
+            f == 30 || (DeviceRecordingCapabilities.isRefreshRateSupported(f, caps.maxDisplayRefreshRate) &&
+                caps.isSizeAndRateSupported(w, h, f))
         }
         return (if (ok.isEmpty()) listOf(30) else ok).map { it to getString(R.string.settings_fps_value, it) }
     }
@@ -159,9 +162,18 @@ class SettingsActivity : Activity() {
         }
 
         header(getString(R.string.settings_video))
-        pickRow(getString(R.string.settings_resolution), resOptions(), p.resolution) { p.resolution = it }
+        val caps = DeviceRecordingCapabilities.get(this, includeHevc = p.hevc)
+        pickRow(getString(R.string.settings_resolution), resOptions(), p.resolution) {
+            p.resolution = it
+            val allowedFps = caps.enabledFrameRates(it)
+            if (p.fps != 30 && p.fps !in allowedFps) {
+                p.fps = allowedFps.lastOrNull { f -> f <= p.fps } ?: allowedFps.first()
+            }
+        }
         pickRow(getString(R.string.monitor_fps), fpsOptions(), p.fps) { p.fps = it }
-        val brs = listOf(0, 2, 4, 8, 12, 15, 16, 24, 25, 32, 40, 48, 64)
+        val brs = listOf(0, 2, 4, 8, 12, 15, 16, 24, 25, 32, 40, 48, 60, 64, 80, 100).filter {
+            it == 0 || it == p.bitrateMbps || DeviceRecordingCapabilities.isBitrateSupported(it, caps.maxHardwareBitrateBps)
+        }
         row(getString(R.string.monitor_bitrate), bitrateLabel()) {
             choose(getString(R.string.monitor_bitrate), brs.map { if (it == 0) getString(R.string.monitor_auto) else bitrateEstimate(it) }, brs.indexOf(p.bitrateMbps)) { p.bitrateMbps = brs[it] }
         }

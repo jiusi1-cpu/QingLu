@@ -54,10 +54,20 @@
         android:background="@drawable/bg_glass_track" />
 
     <TextView
+        android:id="@+id/monitor_capability_hint"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:alpha="0.78"
+        android:includeFontPadding="false"
+        android:textColor="@color/monitor_muted"
+        android:textSize="12sp" />
+
+    <TextView
         style="@style/MonitorLabel"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="22dp"
+        android:layout_marginTop="18dp"
         android:labelFor="@+id/monitor_audio_group"
         android:text="@string/monitor_audio" />
 

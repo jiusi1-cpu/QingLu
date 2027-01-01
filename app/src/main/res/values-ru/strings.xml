@@ -183,4 +183,5 @@
     <string name="editor_discard">Отменить</string>
     <string name="editor_keep_editing">Продолжить правку</string>
     <string name="rec_hardware_encoder_unavailable">Нет доступного аппаратного видеокодировщика. Уменьшите разрешение или запишите только звук.</string>
+    <string name="monitor_capability_hint">Макс. устройства · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
 </resources>

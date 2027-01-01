@@ -19,8 +19,8 @@ android {
         applicationId = "com.silkrec.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.2"
+        versionCode = 6
+        versionName = "1.3.0-beta.1"
         resourceConfigurations += listOf("en", "zh-rCN", "zh-rTW", "ja", "ko", "es", "pt-rBR", "ru", "de", "fr", "in")
     }
 

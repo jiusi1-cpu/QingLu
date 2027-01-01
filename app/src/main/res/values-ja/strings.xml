@@ -183,4 +183,5 @@
     <string name="editor_discard">破棄</string>
     <string name="editor_keep_editing">編集を続ける</string>
     <string name="rec_hardware_encoder_unavailable">利用できるハードウェア動画エンコーダーがありません。解像度を下げるか、音声のみ録音してください。</string>
+    <string name="monitor_capability_hint">端末上限 · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
 </resources>

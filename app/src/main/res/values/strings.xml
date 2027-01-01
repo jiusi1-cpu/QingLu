@@ -17,7 +17,7 @@
     <string name="monitor_resolution_presets">Resolution · 1080p recommended</string>
     <string name="monitor_resolution_native">Native</string>
     <string name="monitor_resolution_1080" translatable="false">1080p</string>
-    <string name="monitor_resolution_1440" translatable="false">1440p HD</string>
+    <string name="monitor_resolution_1440" translatable="false">2K (1440p)</string>
     <string name="monitor_bitrate">Bitrate</string>
     <string name="monitor_audio">Audio</string>
     <string name="monitor_audio_internal">Device</string>
@@ -187,12 +187,18 @@
 
     <!-- Format-only labels and units shared by all languages. -->
     <string name="monitor_version_format" translatable="false">v%1$s</string>
-    <string name="monitor_fps_60" translatable="false">60 FPS</string>
-    <string name="monitor_fps_90" translatable="false">90 FPS</string>
-    <string name="monitor_fps_120" translatable="false">120 FPS</string>
+    <string name="monitor_fps_60" translatable="false">60</string>
+    <string name="monitor_fps_90" translatable="false">90</string>
+    <string name="monitor_fps_120" translatable="false">120</string>
+    <string name="monitor_fps_144" translatable="false">144</string>
+    <string name="monitor_fps_165" translatable="false">165</string>
+    <string name="monitor_fps_185" translatable="false">185</string>
     <string name="monitor_bitrate_15" translatable="false">15M</string>
     <string name="monitor_bitrate_25" translatable="false">25M</string>
     <string name="monitor_bitrate_40" translatable="false">40M</string>
+    <string name="monitor_bitrate_60" translatable="false">60M</string>
+    <string name="monitor_bitrate_80" translatable="false">80M</string>
+    <string name="monitor_bitrate_100" translatable="false">100M</string>
     <string name="monitor_mbps" translatable="false">%1$s Mbps</string>
     <string name="monitor_quality" translatable="false">%1$s · %2$d FPS · %3$s</string>
     <string name="monitor_resolution" translatable="false">%1$d × %2$d</string>
@@ -210,4 +216,5 @@
     <string name="editor_seek_forward_tenth" translatable="false">+0.1</string>
     <string name="editor_seek_forward_second" translatable="false">+1 s</string>
     <string name="rec_hardware_encoder_unavailable">No usable hardware video encoder. Try a lower resolution or record audio only.</string>
+    <string name="monitor_capability_hint">Device max · %1$d × %2$d · %3$d Hz · %4$d Mbps</string>
 </resources>
