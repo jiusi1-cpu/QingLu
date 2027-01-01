@@ -231,7 +231,10 @@ class StartFlow(
         try {
             val manager = activity.getSystemService(MediaProjectionManager::class.java)
             val intent = if (Build.VERSION.SDK_INT >= 34 &&
-                AndroidCompatPolicy.shouldForceDefaultDisplayCapture(Build.VERSION.SDK_INT, prefs.fullOnly)
+                AndroidCompatPolicy.shouldForceDefaultDisplayCapture(
+                    Build.VERSION.SDK_INT,
+                    prefs.allowSingleAppCapture
+                )
             ) {
                 manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
             } else {

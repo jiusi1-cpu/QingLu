@@ -204,4 +204,8 @@
     <string name="monitor_control_notification">Benachrichtigung</string>
     <string name="compat_notify_required_title">Benachrichtigungen aktivieren</string>
     <string name="compat_notify_required_hint">Im Benachrichtigungsmodus werden Live-Timer, Pause und Stopp in der Benachrichtigungsleiste angezeigt. Aktiviere Benachrichtigungen und den Aufnahmekanal in den Systemeinstellungen.</string>
+    <string name="settings_hevc_switch">Platzsparender Codec (HEVC)</string>
+    <string name="settings_hevc_switch_hint">Standardmäßig aus (verwendet kompatibles H.264). Für kleinere Dateien einschalten.</string>
+    <string name="settings_allow_single_app">Einzel-App-Aufnahme erlauben (Android 14+)</string>
+    <string name="settings_allow_single_app_hint">Standardmäßig aus (nimmt den gesamten Bildschirm auf, um schwarze Bildschirme beim Spielwechsel zu vermeiden).</string>
 </resources>

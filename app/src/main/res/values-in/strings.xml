@@ -204,4 +204,8 @@
     <string name="monitor_control_notification">Notifikasi</string>
     <string name="compat_notify_required_title">Aktifkan izin notifikasi</string>
     <string name="compat_notify_required_hint">Mode notifikasi menampilkan timer langsung serta tombol Jeda dan Hentikan di panel notifikasi. Aktifkan notifikasi dan saluran kontrol perekaman di setelan sistem.</string>
+    <string name="settings_hevc_switch">Kodek hemat ruang (HEVC)</string>
+    <string name="settings_hevc_switch_hint">Mati secara bawaan (menggunakan H.264 yang paling kompatibel). Aktifkan untuk ukuran file lebih kecil.</string>
+    <string name="settings_allow_single_app">Izinkan rekam satu aplikasi (Android 14+)</string>
+    <string name="settings_allow_single_app_hint">Mati secara bawaan (merekam seluruh layar agar tidak layar hitam saat beralih ke game).</string>
 </resources>

@@ -204,4 +204,8 @@
     <string name="monitor_control_notification">Notification</string>
     <string name="compat_notify_required_title">Activer les notifications</string>
     <string name="compat_notify_required_hint">Le mode notification affiche le minuteur en direct ainsi que Pause et Arrêter dans le volet de notifications. Activez les notifications et le canal de contrôle dans les paramètres système.</string>
+    <string name="settings_hevc_switch">Codec compact (HEVC)</string>
+    <string name="settings_hevc_switch_hint">Désactivé par défaut (utilise H.264 très compatible). Activez pour réduire la taille des fichiers.</string>
+    <string name="settings_allow_single_app">Autoriser la capture d’une seule appli (Android 14+)</string>
+    <string name="settings_allow_single_app_hint">Désactivé par défaut (capture tout l’écran pour éviter l’écran noir en passant à un jeu).</string>
 </resources>

@@ -96,11 +96,18 @@ class SettingsActivity : Activity() {
         box.addView(r, LinearLayout.LayoutParams(-1, -2))
     }
 
-    private fun switchRow(title: String, sub: String, on: Boolean, set: (Boolean) -> Unit) {
+    private fun switchRow(
+        title: String,
+        sub: String,
+        on: Boolean,
+        enabled: Boolean = true,
+        set: (Boolean) -> Unit
+    ) {
         val sw = Switch(this).apply {
-            isChecked = on
+            isChecked = on && enabled
+            isEnabled = enabled
             scaleX = Ui.scale; scaleY = Ui.scale
-            setOnCheckedChangeListener { _, v -> set(v) }
+            if (enabled) setOnCheckedChangeListener { _, v -> set(v) }
         }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -110,12 +117,14 @@ class SettingsActivity : Activity() {
         val r = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            isEnabled = enabled
+            alpha = if (enabled) 1f else 0.45f
             setPadding(0, Ui.sz(this@SettingsActivity, 14), 0, Ui.sz(this@SettingsActivity, 14))
             addView(col, LinearLayout.LayoutParams(0, -2, 1f))
             addView(sw, LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.sz(this@SettingsActivity, 12); marginEnd = Ui.sz(this@SettingsActivity, 8) })
-            setOnClickListener { sw.toggle() }
+            if (enabled) setOnClickListener { sw.toggle() }
         }
-        ripple(r)
+        if (enabled) ripple(r)
         box.addView(r, LinearLayout.LayoutParams(-1, -2))
     }
 
@@ -190,7 +199,10 @@ class SettingsActivity : Activity() {
         }
 
         header(getString(R.string.settings_video))
-        val caps = DeviceRecordingCapabilities.get(this, includeHevc = p.hevc)
+        val hevcSupported = Caps.video(Caps.HEVC) != null
+        val effectiveHevc = AndroidCompatPolicy.resolveEffectiveHevc(p.hevc, hevcSupported)
+        if (p.hevc != effectiveHevc) p.hevc = effectiveHevc
+        val caps = DeviceRecordingCapabilities.get(this, includeHevc = effectiveHevc)
         pickRow(getString(R.string.settings_resolution), resOptions(), p.resolution) {
             p.resolution = it
             val allowedFps = caps.enabledFrameRates(it)
@@ -205,10 +217,27 @@ class SettingsActivity : Activity() {
         row(getString(R.string.monitor_bitrate), bitrateLabel()) {
             choose(getString(R.string.monitor_bitrate), brs.map { if (it == 0) getString(R.string.monitor_auto) else bitrateEstimate(it) }, brs.indexOf(p.bitrateMbps)) { p.bitrateMbps = brs[it] }
         }
-        val codecs = ArrayList<Pair<Boolean, String>>()
-        codecs.add(false to getString(R.string.settings_codec_avc))
-        if (Caps.video(Caps.HEVC) != null) codecs.add(true to getString(R.string.settings_codec_hevc))
-        pickRow(getString(R.string.settings_codec), codecs, p.hevc) { p.hevc = it }
+        val hevcSubtitle = if (hevcSupported) {
+            getString(R.string.settings_hevc_switch_hint)
+        } else {
+            getString(R.string.settings_encoder_missing, "HEVC (H.265)")
+        }
+        switchRow(
+            title = getString(R.string.settings_hevc_switch),
+            sub = hevcSubtitle,
+            on = effectiveHevc,
+            enabled = hevcSupported
+        ) { useHevc ->
+            p.hevc = useHevc
+            val updatedCaps = DeviceRecordingCapabilities.get(this, includeHevc = useHevc)
+            val resolved = updatedCaps.resolvePresetSelection(p.resolution, p.fps, p.bitrateMbps)
+            if (p.resolution in DeviceRecordingCapabilities.RESOLUTION_PRESETS) p.resolution = resolved.resolution
+            if (p.fps != 30) p.fps = resolved.fps
+            if (p.bitrateMbps != 0 && !DeviceRecordingCapabilities.isBitrateSupported(p.bitrateMbps, updatedCaps.maxHardwareBitrateBps)) {
+                p.bitrateMbps = resolved.bitrateMbps
+            }
+            render()
+        }
         pickRow(getString(R.string.settings_orientation), listOf(0 to getString(R.string.settings_orientation_auto), 1 to getString(R.string.settings_portrait), 2 to getString(R.string.settings_landscape)), p.orientation) { p.orientation = it }
 
         header(getString(R.string.monitor_audio))
@@ -298,7 +327,11 @@ class SettingsActivity : Activity() {
 
         header(getString(R.string.settings_capture_permission))
         if (Build.VERSION.SDK_INT >= 34) {
-            switchRow(getString(R.string.settings_full_screen), getString(R.string.settings_full_screen_hint), p.fullOnly) { p.fullOnly = it }
+            switchRow(
+                title = getString(R.string.settings_allow_single_app),
+                sub = getString(R.string.settings_allow_single_app_hint),
+                on = p.allowSingleAppCapture
+            ) { p.allowSingleAppCapture = it }
         }
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         val batteryStatus = if (power.isIgnoringBatteryOptimizations(packageName)) R.string.compat_battery_ignored

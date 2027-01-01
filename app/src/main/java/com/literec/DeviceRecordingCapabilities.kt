@@ -301,36 +301,45 @@ class DeviceRecordingCapabilities(
         @Volatile
         private var cachedEntry: CacheEntry? = null
 
+        internal fun selectSpecsForCodec(
+            preferHevc: Boolean,
+            avcSpecs: List<EncoderSpec>,
+            hevcSpecs: List<EncoderSpec>
+        ): List<EncoderSpec> {
+            if (preferHevc && hevcSpecs.isNotEmpty()) return hevcSpecs
+            return avcSpecs.ifEmpty { hevcSpecs }
+        }
+
+        fun isHardwareHevcSupported(): Boolean =
+            runCatching { probedHevcSpecs.isNotEmpty() }.getOrDefault(false)
+
         fun get(context: Context, includeHevc: Boolean = false): DeviceRecordingCapabilities {
             val screen = runCatching { Caps.screenSize(context) }.getOrNull()
             val width = screen?.x?.takeIf { it > 0 } ?: BASELINE_RESOLUTION
             val height = screen?.y?.takeIf { it > 0 } ?: 1920
             val short = min(width, height)
             val long = max(width, height)
+            val effectiveHevc = AndroidCompatPolicy.resolveEffectiveHevc(includeHevc, isHardwareHevcSupported())
 
             val existing = cachedEntry
             if (existing != null &&
                 existing.shortSide == short &&
                 existing.longSide == long &&
-                existing.includeHevc == includeHevc
+                existing.includeHevc == effectiveHevc
             ) {
                 return DeviceRecordingCapabilities(width, height, existing.maxRefreshRate, existing.encoders)
             }
 
             val maxRefresh = probeMaxDisplayRefreshRate(context)
-            val encoders = selectEncoderSpecs(includeHevc)
-            cachedEntry = CacheEntry(short, long, includeHevc, maxRefresh, encoders)
+            val encoders = selectEncoderSpecs(effectiveHevc)
+            cachedEntry = CacheEntry(short, long, effectiveHevc, maxRefresh, encoders)
             return DeviceRecordingCapabilities(width, height, maxRefresh, encoders)
         }
 
-        private fun selectEncoderSpecs(includeHevc: Boolean): List<EncoderSpec> {
+        private fun selectEncoderSpecs(preferHevc: Boolean): List<EncoderSpec> {
             val avc = runCatching { probedAvcSpecs }.getOrDefault(emptyList())
-            if (!includeHevc) return avc
             val hevc = runCatching { probedHevcSpecs }.getOrDefault(emptyList())
-            if (hevc.isEmpty()) return avc
-            if (avc.isEmpty()) return hevc
-            val primaryMaxBitrate = hevc.maxOf { it.maxBitrateBps }
-            return (hevc + avc).map { it.copy(maxBitrateBps = min(it.maxBitrateBps, primaryMaxBitrate)) }
+            return selectSpecsForCodec(preferHevc, avc, hevc)
         }
 
         @Suppress("DEPRECATION")

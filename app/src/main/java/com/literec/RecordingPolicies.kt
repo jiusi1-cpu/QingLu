@@ -2,7 +2,250 @@ package com.literec
 
 import android.annotation.SuppressLint
 import android.content.pm.ServiceInfo
+import android.hardware.display.DisplayManager
+import android.media.MediaFormat
 import android.view.WindowManager
+import java.nio.ByteBuffer
+
+/**
+ * Pure Codec Specific Data (CSD / SPS / PPS / VPS) preservation and validation rules.
+ * Ensures BUFFER_FLAG_CODEC_CONFIG buffers are never silently lost and MediaMuxer.start()
+ * never runs until a valid track format (with csd-0 on real Android MediaFormats) is ready.
+ */
+object CodecCsdPolicy {
+    fun isFormatCsdReady(format: MediaFormat?): Boolean {
+        if (format == null) return false
+        val mime = runCatching { format.getString(MediaFormat.KEY_MIME) }.getOrNull()
+            ?: return true // Bare MediaFormat() stub in host JVM unit tests
+        if (!mime.startsWith("video/") && !mime.startsWith("audio/")) return true
+        val csd0 = runCatching { format.getByteBuffer("csd-0") }.getOrNull()
+        return csd0 != null && csd0.remaining() > 0
+    }
+
+    /**
+     * Parses Annex-B codec-config bytes without dropping or mutating payload data.
+     * For H.264 (video/avc), splits SPS (NAL type 7) into csd-0 and PPS (NAL type 8) into csd-1
+     * when both are present; for HEVC (VPS+SPS+PPS in csd-0) or AAC, preserves full bytes as csd-0.
+     */
+    fun extractCsdBuffers(mime: String?, configBytes: ByteArray): Pair<ByteArray, ByteArray?>? {
+        if (configBytes.isEmpty()) return null
+        if (mime.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true)) {
+            val units = splitAnnexBNalUnits(configBytes)
+            if (units.size >= 2) {
+                val sps = units.firstOrNull { nalUnitTypeAvc(it) == 7 }
+                val pps = units.firstOrNull { nalUnitTypeAvc(it) == 8 }
+                if (sps != null && pps != null) {
+                    return sps to pps
+                }
+            }
+        }
+        return configBytes.copyOf() to null
+    }
+
+    fun attachCsdIfMissing(target: MediaFormat, mime: String?, configBytes: ByteArray): Boolean {
+        if (isFormatCsdReady(target) && runCatching { target.getByteBuffer("csd-0") }.getOrNull() != null) {
+            return false
+        }
+        val (csd0, csd1) = extractCsdBuffers(mime, configBytes) ?: return false
+        target.setByteBuffer("csd-0", ByteBuffer.wrap(csd0))
+        if (csd1 != null) {
+            target.setByteBuffer("csd-1", ByteBuffer.wrap(csd1))
+        }
+        return true
+    }
+
+    internal fun splitAnnexBNalUnits(data: ByteArray): List<ByteArray> {
+        val starts = ArrayList<Int>()
+        var i = 0
+        while (i + 3 <= data.size) {
+            val fourByte = i + 4 <= data.size &&
+                data[i] == 0.toByte() && data[i + 1] == 0.toByte() &&
+                data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte()
+            val threeByte = !fourByte &&
+                data[i] == 0.toByte() && data[i + 1] == 0.toByte() && data[i + 2] == 1.toByte()
+            if (fourByte) {
+                starts.add(i)
+                i += 4
+            } else if (threeByte) {
+                starts.add(i)
+                i += 3
+            } else {
+                i++
+            }
+        }
+        if (starts.isEmpty()) return emptyList()
+        return starts.mapIndexed { idx, start ->
+            val end = if (idx + 1 < starts.size) starts[idx + 1] else data.size
+            data.copyOfRange(start, end)
+        }
+    }
+
+    private fun nalUnitTypeAvc(nalWithStartCode: ByteArray): Int {
+        val headerIdx = when {
+            nalWithStartCode.size > 4 &&
+                nalWithStartCode[0] == 0.toByte() && nalWithStartCode[1] == 0.toByte() &&
+                nalWithStartCode[2] == 0.toByte() && nalWithStartCode[3] == 1.toByte() -> 4
+            nalWithStartCode.size > 3 &&
+                nalWithStartCode[0] == 0.toByte() && nalWithStartCode[1] == 0.toByte() &&
+                nalWithStartCode[2] == 1.toByte() -> 3
+            else -> return -1
+        }
+        return nalWithStartCode[headerIdx].toInt() and 0x1F
+    }
+}
+
+/**
+ * Lightweight 2.0s Zero-Video-Frame Watchdog policy.
+ * Detects silent hardware encoder stalls (0 keyframes emitted without throwing CodecException)
+ * and triggers an in-place fallback to baseline H.264 + 1080p + 60 FPS + 15 Mbps.
+ */
+object ZeroFrameWatchdogPolicy {
+    const val TIMEOUT_MS = 2_000L
+    const val SYNC_POKE_MS = 500L
+    const val FALLBACK_MIME = MediaFormat.MIMETYPE_VIDEO_AVC
+    const val FALLBACK_SHORT_SIDE = 1080
+    const val FALLBACK_FPS = 60
+    const val FALLBACK_BITRATE_MBPS = 15
+    const val FALLBACK_BITRATE_BPS = FALLBACK_BITRATE_MBPS * 1_000_000
+
+    enum class Action {
+        NONE,
+        REQUEST_SYNC_FRAME,
+        FALLBACK_TO_BASELINE_AVC
+    }
+
+    fun evaluate(
+        activeElapsedMs: Long,
+        videoKeyframesProduced: Long,
+        isPaused: Boolean,
+        isClosing: Boolean,
+        fallbackAlreadyTriggered: Boolean,
+        timeoutMs: Long = TIMEOUT_MS
+    ): Action {
+        if (isClosing || isPaused || videoKeyframesProduced > 0L) return Action.NONE
+        if (!fallbackAlreadyTriggered && activeElapsedMs >= timeoutMs) {
+            return Action.FALLBACK_TO_BASELINE_AVC
+        }
+        if (activeElapsedMs >= SYNC_POKE_MS) {
+            return Action.REQUEST_SYNC_FRAME
+        }
+        return Action.NONE
+    }
+}
+
+/**
+ * Enforces and records the strict initialization sequence required before VirtualDisplay creation:
+ * 1) registerCallback() before createVirtualDisplay();
+ * 2) in Notification mode, hide floating ball + wait >= 150ms BEFORE createVirtualDisplay();
+ * 3) non-null encoder InputSurface + VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR + aligned even dimensions.
+ */
+class CaptureInitCoordinator(
+    private val requiredOverlayClearDelayMs: Long = ControlModePolicy.NOTIFICATION_OVERLAY_CLEAR_DELAY_MS
+) {
+    enum class Step {
+        FOREGROUND_PROMOTED,
+        PROJECTION_ACQUIRED,
+        CALLBACK_REGISTERED,
+        OVERLAY_HIDDEN,
+        OVERLAY_CLEAR_WAIT_COMPLETED,
+        ENCODER_SURFACE_READY,
+        VIRTUAL_DISPLAY_CREATED
+    }
+
+    val steps = ArrayList<Step>()
+    var callbackRegistered = false
+        private set
+    var overlayHidden = false
+        private set
+    var overlayHiddenAtMs = -1L
+        private set
+    var overlayClearSatisfied = true
+        private set
+    var encoderSurfaceReady = false
+        private set
+
+    fun onForegroundPromoted() {
+        steps.add(Step.FOREGROUND_PROMOTED)
+    }
+
+    fun onProjectionAcquired() {
+        steps.add(Step.PROJECTION_ACQUIRED)
+    }
+
+    fun onCallbackRegistered() {
+        callbackRegistered = true
+        steps.add(Step.CALLBACK_REGISTERED)
+    }
+
+    fun onOverlayPrepare(
+        controlMode: Int,
+        screenCapture: Boolean,
+        hadVisibleOverlay: Boolean,
+        nowMs: Long
+    ): Long {
+        val delay = ControlModePolicy.overlayClearDelayMs(
+            controlMode = controlMode,
+            screenCapture = screenCapture,
+            hadVisibleOverlay = hadVisibleOverlay,
+            configuredDelayMs = requiredOverlayClearDelayMs
+        )
+        if (screenCapture && !ControlModePolicy.shouldShowOverlayDuringRecording(controlMode) && hadVisibleOverlay) {
+            overlayHidden = true
+            overlayHiddenAtMs = nowMs
+            overlayClearSatisfied = delay <= 0L
+            steps.add(Step.OVERLAY_HIDDEN)
+            if (overlayClearSatisfied) {
+                steps.add(Step.OVERLAY_CLEAR_WAIT_COMPLETED)
+            }
+        } else {
+            overlayClearSatisfied = true
+        }
+        return delay
+    }
+
+    fun onOverlayClearWaitCompleted(nowMs: Long) {
+        if (overlayHidden && overlayHiddenAtMs >= 0L) {
+            check(nowMs - overlayHiddenAtMs >= requiredOverlayClearDelayMs) {
+                "Overlay clear wait (${nowMs - overlayHiddenAtMs}ms) is shorter than ${requiredOverlayClearDelayMs}ms"
+            }
+            if (!overlayClearSatisfied) {
+                overlayClearSatisfied = true
+                steps.add(Step.OVERLAY_CLEAR_WAIT_COMPLETED)
+            }
+        }
+    }
+
+    fun onEncoderSurfaceCreated(hasNonNullSurface: Boolean) {
+        check(hasNonNullSurface) { "Encoder input Surface must be non-null before VirtualDisplay creation" }
+        check(overlayClearSatisfied) { "Overlay clear buffer must finish before creating encoder/VirtualDisplay" }
+        encoderSurfaceReady = true
+        steps.add(Step.ENCODER_SURFACE_READY)
+    }
+
+    fun validateAndRecordVirtualDisplayCreation(
+        hasProjection: Boolean,
+        hasNonNullSurface: Boolean,
+        flags: Int,
+        width: Int,
+        height: Int,
+        widthAlignment: Int = 2,
+        heightAlignment: Int = 2
+    ) {
+        check(hasProjection) { "MediaProjection is required for screen capture" }
+        check(callbackRegistered) { "MediaProjection.registerCallback() must precede createVirtualDisplay()" }
+        check(overlayClearSatisfied) { "Notification-mode 150ms clear delay must precede createVirtualDisplay()" }
+        check(encoderSurfaceReady && hasNonNullSurface) { "createVirtualDisplay() must never receive a null Surface" }
+        check((flags and DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR) != 0) {
+            "VirtualDisplay must use VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR"
+        }
+        val wa = maxOf(2, widthAlignment)
+        val ha = maxOf(2, heightAlignment)
+        check(width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0 && width % wa == 0 && height % ha == 0) {
+            "Unaligned VirtualDisplay dimensions ${width}x$height (align ${wa}x$ha)"
+        }
+        steps.add(Step.VIRTUAL_DISPLAY_CREATED)
+    }
+}
 
 /**
  * Pure decision policies for seamless auto-splitting, low-storage protection,
@@ -483,14 +726,25 @@ object AndroidCompatPolicy {
         if (sdkInt >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
 
     /**
-     * Android 14–17 (API 34–37): default to false so createScreenCaptureIntent() presents
-     * the native "Record a single app / Record entire screen" selector unless the user
-     * explicitly opted into full-screen-only in Settings.
+     * Default recording codec is hardware H.264 (video/avc) for 100% cross-SoC and gallery
+     * compatibility. HEVC is opt-in only and automatically disabled when hardware HEVC is absent.
+     */
+    const val DEFAULT_PREFER_HEVC = false
+    const val DEFAULT_ALLOW_SINGLE_APP_CAPTURE = false
+
+    fun resolveEffectiveHevc(preferHevc: Boolean, hardwareHevcSupported: Boolean): Boolean =
+        preferHevc && hardwareHevcSupported
+
+    /**
+     * Android 14–17 (API 34–37): default to TRUE (`MediaProjectionConfig.createConfigForDefaultDisplay()`)
+     * so domestic ROMs (ColorOS / OriginOS / RedMagic OS) never default to single-app capture
+     * on `ProjectionTrampolineActivity` and record a black screen when switching to games.
+     * Single-app selector is only shown when the user explicitly opts in (`allowSingleAppCapture = true`).
      */
     fun shouldForceDefaultDisplayCapture(
         sdkInt: Int,
-        fullScreenOnlyOptIn: Boolean = false
-    ): Boolean = sdkInt >= 34 && fullScreenOnlyOptIn
+        allowSingleAppCapture: Boolean = DEFAULT_ALLOW_SINGLE_APP_CAPTURE
+    ): Boolean = sdkInt >= 34 && !allowSingleAppCapture
 }
 
 /**

@@ -204,4 +204,8 @@
     <string name="monitor_control_notification">Уведомление</string>
     <string name="compat_notify_required_title">Включите уведомления</string>
     <string name="compat_notify_required_hint">В режиме уведомлений таймер и кнопки «Пауза» и «Стоп» отображаются в шторке уведомлений. Включите уведомления и канал управления записью в настройках системы.</string>
+    <string name="settings_hevc_switch">Кодек экономии места (HEVC)</string>
+    <string name="settings_hevc_switch_hint">По умолчанию выключен (используется совместимый H.264). Включите для уменьшения размера файлов.</string>
+    <string name="settings_allow_single_app">Разрешить запись одного приложения (Android 14+)</string>
+    <string name="settings_allow_single_app_hint">По умолчанию выключено (записывается весь экран, чтобы избежать чёрного экрана при переходе в игру).</string>
 </resources>

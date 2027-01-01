@@ -204,4 +204,8 @@
     <string name="monitor_control_notification">通知欄</string>
     <string name="compat_notify_required_title">通知の許可が必要です</string>
     <string name="compat_notify_required_hint">通知欄モードでは通知シェードにリアルタイム計測と一時停止・停止ボタンを表示します。システム設定で通知と録画コントロール通知をオンにしてください。</string>
+    <string name="settings_hevc_switch">省容量コーデック (HEVC)</string>
+    <string name="settings_hevc_switch_hint">標準はオフ（互換性の高い H.264 を使用）。オンにするとファイルサイズを抑えます。</string>
+    <string name="settings_allow_single_app">単一アプリ録画を許可 (Android 14+)</string>
+    <string name="settings_allow_single_app_hint">標準はオフ（ゲーム切替時の黒画面を防ぐため画面全体を録画）。オンにすると単一アプリ選択を表示します。</string>
 </resources>

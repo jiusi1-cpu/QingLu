@@ -1,13 +1,17 @@
 package com.literec
 
 import android.content.pm.ServiceInfo
+import android.hardware.display.DisplayManager
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.view.WindowManager
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.Mockito
@@ -801,10 +805,10 @@ class CoreRecordingPolishTest {
         assertTrue(AndroidCompatPolicy.requiresRuntimePostNotifications(33))
         assertTrue(AndroidCompatPolicy.requiresExplicitReceiverExportFlags(33))
         assertEquals(0, AndroidCompatPolicy.overlayForegroundServiceType(33))
-        assertFalse(AndroidCompatPolicy.shouldForceDefaultDisplayCapture(33, fullScreenOnlyOptIn = true))
+        assertFalse(AndroidCompatPolicy.shouldForceDefaultDisplayCapture(33))
 
         // Android 14–17 (API 34–37): mediaProjection|microphone FGS, specialUse overlay FGS,
-        // and default createScreenCaptureIntent() keeps native single-app vs entire-screen options
+        // and default createScreenCaptureIntent(createConfigForDefaultDisplay()) forces entire-screen capture
         for (sdk in 34..37) {
             assertEquals(
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
@@ -814,8 +818,368 @@ class CoreRecordingPolishTest {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
                 AndroidCompatPolicy.overlayForegroundServiceType(sdk)
             )
-            assertFalse(AndroidCompatPolicy.shouldForceDefaultDisplayCapture(sdk))
-            assertTrue(AndroidCompatPolicy.shouldForceDefaultDisplayCapture(sdk, fullScreenOnlyOptIn = true))
+            assertTrue(AndroidCompatPolicy.shouldForceDefaultDisplayCapture(sdk))
+            assertFalse(AndroidCompatPolicy.shouldForceDefaultDisplayCapture(sdk, allowSingleAppCapture = true))
+        }
+    }
+
+    @Test
+    fun crossClockDomainVideoPtsBootTimeZeroBasedAndMonotonicAlignWithPauseResume() {
+        val frameStepUs = 16_667L // 60 FPS
+        val audioFrames = 960
+        val sampleRate = 48_000
+        val audioStepUs = 20_000L // 20ms per chunk
+
+        // Test 3 distinct hardware video codec clock offsets relative to System.nanoTime()/1000:
+        // 1) CLOCK_BOOTTIME (+10 hours = +36,000,000,000 us ahead of monotonic)
+        // 2) 0-based (starts strictly at 0 us while System.nanoTime() is at 50,000,000,000 us)
+        // 3) Negative VSYNC / pipeline offset (-800 ms, inside the old 2.0s skew blind spot!)
+        val startMonoUs = 50_000_000_000L
+        val rawClockOffsets = listOf(
+            36_000_000_000L, // CLOCK_BOOTTIME (+10h)
+            -startMonoUs,    // 0-based (raw frame 0 == 0L)
+            -800_000L        // CLOCK_MONOTONIC with -800ms VSYNC lag
+        )
+
+        for (rawOffset in rawClockOffsets) {
+            val timeline = RecordingTimeline()
+            timeline.start(startMonoUs)
+
+            val videoPts = ArrayList<Long>()
+            val audioPts = ArrayList<Long>()
+            var expectedVideoFrames = 0
+
+            fun runActiveSegment(segStartMonoUs: Long, durationUs: Long) {
+                var mono = segStartMonoUs
+                var first = true
+                while (mono < segStartMonoUs + durationUs) {
+                    val rawVideoPts = mono + rawOffset
+                    val isKey = first || ((mono - segStartMonoUs) % 1_000_000L < frameStepUs)
+                    val vPts = timeline.mapVideoPts(rawVideoPts, mono, isKey)
+                    assertTrue("Dropped active frame at offset=$rawOffset mono=$mono", vPts >= 0L)
+                    videoPts.add(vPts)
+                    expectedVideoFrames++
+                    first = false
+                    mono += frameStepUs
+                }
+                var aEnd = segStartMonoUs + audioStepUs
+                while (aEnd <= segStartMonoUs + durationUs) {
+                    val aPts = timeline.mapAudioPts(aEnd, audioFrames, sampleRate)
+                    assertTrue("Dropped active audio at offset=$rawOffset", aPts >= 0L)
+                    audioPts.add(aPts)
+                    aEnd += audioStepUs
+                }
+            }
+
+            // Record 6s -> Pause 20s -> Resume 4s = 10s active
+            runActiveSegment(startMonoUs, 6_000_000L)
+            val pauseAt = startMonoUs + 6_000_000L
+            assertTrue(timeline.pause(pauseAt))
+            val resumeAt = pauseAt + 20_000_000L
+            assertTrue(timeline.resume(resumeAt))
+            runActiveSegment(resumeAt, 4_000_000L)
+
+            // Zero active frames dropped; both tracks strictly start at 0 and stay monotonic
+            assertEquals(expectedVideoFrames, videoPts.size)
+            assertEquals(0L, videoPts.first())
+            assertEquals(0L, audioPts.first())
+            for (i in 1 until videoPts.size) {
+                assertTrue(videoPts[i] > videoPts[i - 1])
+            }
+            for (i in 1 until audioPts.size) {
+                assertTrue(audioPts[i] > audioPts[i - 1])
+            }
+
+            val videoSpanUs = videoPts.last() + frameStepUs
+            val audioSpanUs = audioPts.last() + audioStepUs
+            assertTrue(abs(videoSpanUs - 10_000_000L) <= frameStepUs * 2)
+            assertTrue(abs(audioSpanUs - 10_000_000L) <= audioStepUs * 2)
+            assertTrue("A/V drift exceeded 25ms for offset=$rawOffset", abs(videoSpanUs - audioSpanUs) <= 25_000L)
+        }
+    }
+
+    @Test
+    fun firstFrameAndCsdIntegrityWaitsForKeyframePreservesCsdAndEnforcesPostResumeKeyframes() {
+        // 1) AVC Annex-B BUFFER_FLAG_CODEC_CONFIG (SPS NAL=7 + PPS NAL=8) splits cleanly into csd-0 and csd-1
+        val sps = byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1F)
+        val pps = byteArrayOf(0, 0, 0, 1, 0x68, 0xCE.toByte(), 0x3C, 0x80.toByte())
+        val avcConfig = sps + pps
+        val extractedAvc = CodecCsdPolicy.extractCsdBuffers(MediaFormat.MIMETYPE_VIDEO_AVC, avcConfig)
+        assertNotNull(extractedAvc)
+        assertArrayEquals(sps, extractedAvc!!.first)
+        assertArrayEquals(pps, extractedAvc.second)
+
+        // HEVC VPS+SPS+PPS Annex-B config is preserved intact in csd-0 without truncation
+        val hevcConfig = byteArrayOf(0, 0, 0, 1, 0x40, 0x01, 0, 0, 0, 1, 0x42, 0x01, 0, 0, 0, 1, 0x44, 0x01)
+        val extractedHevc = CodecCsdPolicy.extractCsdBuffers(MediaFormat.MIMETYPE_VIDEO_HEVC, hevcConfig)
+        assertNotNull(extractedHevc)
+        assertArrayEquals(hevcConfig, extractedHevc!!.first)
+        assertNull(extractedHevc.second)
+
+        // MediaFormat missing csd-0 blocks start until BUFFER_FLAG_CODEC_CONFIG or updated format supplies csd-0
+        val incompleteVideoFmt = Mockito.mock(MediaFormat::class.java)
+        Mockito.`when`(incompleteVideoFmt.getString(MediaFormat.KEY_MIME)).thenReturn(MediaFormat.MIMETYPE_VIDEO_AVC)
+        Mockito.`when`(incompleteVideoFmt.getByteBuffer("csd-0")).thenReturn(null)
+        assertFalse(CodecCsdPolicy.isFormatCsdReady(incompleteVideoFmt))
+
+        val readyVideoFmt = Mockito.mock(MediaFormat::class.java)
+        Mockito.`when`(readyVideoFmt.getString(MediaFormat.KEY_MIME)).thenReturn(MediaFormat.MIMETYPE_VIDEO_AVC)
+        Mockito.`when`(readyVideoFmt.getByteBuffer("csd-0")).thenReturn(ByteBuffer.wrap(sps))
+        assertTrue(CodecCsdPolicy.isFormatCsdReady(readyVideoFmt))
+
+        // 2) SafeMuxer never starts on audio-only or non-keyframe video, and post-resume requires keyframe
+        val nativeMuxer = Mockito.mock(MediaMuxer::class.java)
+        Mockito.`when`(nativeMuxer.addTrack(Mockito.any(MediaFormat::class.java))).thenReturn(0, 1)
+        val writtenVideoFlags = ArrayList<Int>()
+        val twoKeyframesWritten = CountDownLatch(2)
+        Mockito.doAnswer { inv ->
+            val trackIdx = inv.getArgument<Int>(0)
+            val info = inv.getArgument<MediaCodec.BufferInfo>(2)
+            if (trackIdx == 0) {
+                writtenVideoFlags.add(info.flags)
+                if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
+                    twoKeyframesWritten.countDown()
+                }
+            }
+            null
+        }.`when`(nativeMuxer).writeSampleData(
+            Mockito.anyInt(),
+            Mockito.any(ByteBuffer::class.java),
+            Mockito.any(MediaCodec.BufferInfo::class.java)
+        )
+
+        val safeMuxer = SafeMuxer(
+            newMuxer = { nativeMuxer },
+            videoRequired = true,
+            audioRequested = true,
+            onAudioOmitted = {},
+            onFailure = {}
+        )
+        safeMuxer.startClock()
+        safeMuxer.addTrack(true, incompleteVideoFmt)
+        safeMuxer.addTrack(false, MediaFormat())
+
+        val payload = ByteBuffer.allocateDirect(8).apply { putLong(0, 7L) }
+        fun bufInfo(pts: Long, flags: Int = 0) = MediaCodec.BufferInfo().apply {
+            size = 8
+            presentationTimeUs = pts
+            this.flags = flags
+        }
+
+        // Audio arrives while video format still lacks csd-0 and first video sample is non-keyframe -> must wait
+        safeMuxer.write(false, payload, bufInfo(0L, 0))
+        assertTrue(safeMuxer.write(true, payload, bufInfo(0L, 0))) // requests sync frame, drops P-frame
+        Thread.sleep(30L)
+        Mockito.verify(nativeMuxer, Mockito.never()).start()
+
+        // Codec config arrives with valid csd-0 + first keyframe -> muxer starts with keyframe
+        safeMuxer.onCodecConfig(true, readyVideoFmt, avcConfig)
+        assertFalse(safeMuxer.write(true, payload, bufInfo(16_667L, MediaCodec.BUFFER_FLAG_KEY_FRAME)))
+
+        // Simulate pause -> resume: non-keyframe after resume is rejected, next keyframe is written
+        safeMuxer.onVideoPauseOrResume()
+        assertTrue(safeMuxer.write(true, payload, bufInfo(33_334L, 0)))
+        assertFalse(safeMuxer.write(true, payload, bufInfo(50_000L, MediaCodec.BUFFER_FLAG_KEY_FRAME)))
+
+        assertTrue(twoKeyframesWritten.await(5L, TimeUnit.SECONDS))
+        assertTrue(safeMuxer.finish())
+        assertEquals(
+            listOf(MediaCodec.BUFFER_FLAG_KEY_FRAME, MediaCodec.BUFFER_FLAG_KEY_FRAME),
+            writtenVideoFlags
+        )
+    }
+
+    @Test
+    fun zeroVideoFrameWatchdogTriggersBaselineH264FallbackAt2SecondsAndRespectsPause() {
+        // 0..499ms: wait quietly
+        assertEquals(
+            ZeroFrameWatchdogPolicy.Action.NONE,
+            ZeroFrameWatchdogPolicy.evaluate(
+                activeElapsedMs = 300L,
+                videoKeyframesProduced = 0L,
+                isPaused = false,
+                isClosing = false,
+                fallbackAlreadyTriggered = false
+            )
+        )
+        // 500..1999ms with 0 keyframes: request sync frame poke
+        assertEquals(
+            ZeroFrameWatchdogPolicy.Action.REQUEST_SYNC_FRAME,
+            ZeroFrameWatchdogPolicy.evaluate(
+                activeElapsedMs = 1_000L,
+                videoKeyframesProduced = 0L,
+                isPaused = false,
+                isClosing = false,
+                fallbackAlreadyTriggered = false
+            )
+        )
+        // While paused at 2500ms: never falsely triggers fallback
+        assertEquals(
+            ZeroFrameWatchdogPolicy.Action.NONE,
+            ZeroFrameWatchdogPolicy.evaluate(
+                activeElapsedMs = 2_500L,
+                videoKeyframesProduced = 0L,
+                isPaused = true,
+                isClosing = false,
+                fallbackAlreadyTriggered = false
+            )
+        )
+        // At 2000ms active with 0 keyframes: triggers automatic fallback to H.264 + 1080p + 60 FPS + 15 Mbps
+        assertEquals(
+            ZeroFrameWatchdogPolicy.Action.FALLBACK_TO_BASELINE_AVC,
+            ZeroFrameWatchdogPolicy.evaluate(
+                activeElapsedMs = 2_000L,
+                videoKeyframesProduced = 0L,
+                isPaused = false,
+                isClosing = false,
+                fallbackAlreadyTriggered = false
+            )
+        )
+        assertEquals(MediaFormat.MIMETYPE_VIDEO_AVC, ZeroFrameWatchdogPolicy.FALLBACK_MIME)
+        assertEquals(1080, ZeroFrameWatchdogPolicy.FALLBACK_SHORT_SIDE)
+        assertEquals(60, ZeroFrameWatchdogPolicy.FALLBACK_FPS)
+        assertEquals(15_000_000, ZeroFrameWatchdogPolicy.FALLBACK_BITRATE_BPS)
+
+        // Once 1 keyframe arrives, watchdog stays silent forever
+        assertEquals(
+            ZeroFrameWatchdogPolicy.Action.NONE,
+            ZeroFrameWatchdogPolicy.evaluate(
+                activeElapsedMs = 3_000L,
+                videoKeyframesProduced = 1L,
+                isPaused = false,
+                isClosing = false,
+                fallbackAlreadyTriggered = false
+            )
+        )
+    }
+
+    @Test
+    fun defaultConfigurationSelectsHardwareH264AndEntireScreenCaptureAndMatchesCodecSpecs() {
+        // 1) Default codec is hardware H.264 (HEVC opt-in is false by default)
+        assertFalse(AndroidCompatPolicy.DEFAULT_PREFER_HEVC)
+        assertFalse(AndroidCompatPolicy.resolveEffectiveHevc(preferHevc = false, hardwareHevcSupported = true))
+        assertFalse(AndroidCompatPolicy.resolveEffectiveHevc(preferHevc = true, hardwareHevcSupported = false))
+        assertTrue(AndroidCompatPolicy.resolveEffectiveHevc(preferHevc = true, hardwareHevcSupported = true))
+
+        // 2) Android 14+ defaults to entire-screen MediaProjectionConfig.createConfigForDefaultDisplay()
+        assertFalse(AndroidCompatPolicy.DEFAULT_ALLOW_SINGLE_APP_CAPTURE)
+        assertTrue(AndroidCompatPolicy.shouldForceDefaultDisplayCapture(sdkInt = 34))
+        assertTrue(AndroidCompatPolicy.shouldForceDefaultDisplayCapture(sdkInt = 36))
+        assertFalse(AndroidCompatPolicy.shouldForceDefaultDisplayCapture(sdkInt = 35, allowSingleAppCapture = true))
+
+        // 3) DeviceRecordingCapabilities strictly matches the active codec (AVC vs HEVC) without cross-pollution
+        val avcSpec = DeviceRecordingCapabilities.EncoderSpec(maxBitrateBps = 100_000_000) { _, _, fps -> fps <= 185 }
+        val hevcSpec = DeviceRecordingCapabilities.EncoderSpec(maxBitrateBps = 60_000_000) { _, _, fps -> fps <= 120 }
+        val selectedForAvc = DeviceRecordingCapabilities.selectSpecsForCodec(
+            preferHevc = false,
+            avcSpecs = listOf(avcSpec),
+            hevcSpecs = listOf(hevcSpec)
+        )
+        assertEquals(listOf(avcSpec), selectedForAvc)
+
+        val selectedForHevc = DeviceRecordingCapabilities.selectSpecsForCodec(
+            preferHevc = true,
+            avcSpecs = listOf(avcSpec),
+            hevcSpecs = listOf(hevcSpec)
+        )
+        assertEquals(listOf(hevcSpec), selectedForHevc)
+
+        // Falls back to AVC specs when hardware HEVC is absent
+        assertEquals(
+            listOf(avcSpec),
+            DeviceRecordingCapabilities.selectSpecsForCodec(
+                preferHevc = true,
+                avcSpecs = listOf(avcSpec),
+                hevcSpecs = emptyList()
+            )
+        )
+
+        // 4) Alignment helper always produces even, codec-aligned sizes (never odd 1px)
+        assertEquals(16, Caps.effectiveAlignment(minimumAlignment = 16, codecAlignment = 1))
+        assertEquals(2, Caps.effectiveAlignment(minimumAlignment = 1, codecAlignment = 1))
+        assertEquals(32, Caps.effectiveAlignment(minimumAlignment = 16, codecAlignment = 32))
+        assertEquals(48, Caps.effectiveAlignment(minimumAlignment = 16, codecAlignment = 12))
+    }
+
+    @Test
+    fun captureInitializationOrderEnforcesCallbackOverlayHide150msWaitAndNonNullSurface() {
+        // 1) Happy path in Notification mode:
+        // Promote FGS -> Acquire Projection -> registerCallback -> Hide ball -> Wait >=150ms -> Non-null Surface -> VirtualDisplay
+        val coord = CaptureInitCoordinator(requiredOverlayClearDelayMs = 150L)
+        coord.onForegroundPromoted()
+        coord.onProjectionAcquired()
+        coord.onCallbackRegistered()
+        val delay = coord.onOverlayPrepare(
+            controlMode = ControlModePolicy.MODE_NOTIFICATION_HIDDEN,
+            screenCapture = true,
+            hadVisibleOverlay = true,
+            nowMs = 1_000L
+        )
+        assertEquals(150L, delay)
+
+        // Attempting to finish wait or create encoder surface before 150ms throws
+        assertThrows(IllegalStateException::class.java) {
+            coord.onOverlayClearWaitCompleted(nowMs = 1_100L)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            coord.onEncoderSurfaceCreated(hasNonNullSurface = true)
+        }
+
+        // After 150ms clear buffer completes, non-null Surface + AUTO_MIRROR + aligned VirtualDisplay succeeds
+        coord.onOverlayClearWaitCompleted(nowMs = 1_150L)
+        coord.onEncoderSurfaceCreated(hasNonNullSurface = true)
+        coord.validateAndRecordVirtualDisplayCreation(
+            hasProjection = true,
+            hasNonNullSurface = true,
+            flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            width = 1088,
+            height = 2400,
+            widthAlignment = 16,
+            heightAlignment = 16
+        )
+        assertEquals(
+            listOf(
+                CaptureInitCoordinator.Step.FOREGROUND_PROMOTED,
+                CaptureInitCoordinator.Step.PROJECTION_ACQUIRED,
+                CaptureInitCoordinator.Step.CALLBACK_REGISTERED,
+                CaptureInitCoordinator.Step.OVERLAY_HIDDEN,
+                CaptureInitCoordinator.Step.OVERLAY_CLEAR_WAIT_COMPLETED,
+                CaptureInitCoordinator.Step.ENCODER_SURFACE_READY,
+                CaptureInitCoordinator.Step.VIRTUAL_DISPLAY_CREATED
+            ),
+            coord.steps
+        )
+
+        // 2) Rejects null initial Surface, missing registerCallback(), or odd/unaligned dimensions
+        val missingCallback = CaptureInitCoordinator()
+        missingCallback.onEncoderSurfaceCreated(hasNonNullSurface = true)
+        assertThrows(IllegalStateException::class.java) {
+            missingCallback.validateAndRecordVirtualDisplayCreation(
+                hasProjection = true,
+                hasNonNullSurface = true,
+                flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                width = 1080,
+                height = 1920
+            )
+        }
+
+        val nullSurface = CaptureInitCoordinator()
+        nullSurface.onCallbackRegistered()
+        assertThrows(IllegalStateException::class.java) {
+            nullSurface.onEncoderSurfaceCreated(hasNonNullSurface = false)
+        }
+
+        val oddSize = CaptureInitCoordinator()
+        oddSize.onCallbackRegistered()
+        oddSize.onEncoderSurfaceCreated(hasNonNullSurface = true)
+        assertThrows(IllegalStateException::class.java) {
+            oddSize.validateAndRecordVirtualDisplayCreation(
+                hasProjection = true,
+                hasNonNullSurface = true,
+                flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                width = 1079,
+                height = 2400
+            )
         }
     }
 }

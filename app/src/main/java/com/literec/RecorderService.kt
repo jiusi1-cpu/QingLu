@@ -87,6 +87,7 @@ class RecorderService : Service() {
     private val highlightTimes = ArrayList<Long>()
     internal class CaptureStart(val perf: RecordingPerf?) {
         val wake = CountDownLatch(1)
+        val coordinator = CaptureInitCoordinator()
         var firstPrimarySample = false
         private var announced = false
 
@@ -266,6 +267,7 @@ class RecorderService : Service() {
         }
         val session = CaptureStart(if (BuildConfig.DEBUG) RecordingPerf() else null)
         session.perf?.mark(RecordingPerf.Phase.START_REQUESTED)
+        session.coordinator.onForegroundPromoted()
         activeStart = session
         if (projecting && data != null) {
             try {
@@ -273,6 +275,7 @@ class RecorderService : Service() {
                     getString(R.string.glass_projection_denied)
                 }
                 projection = p
+                session.coordinator.onProjectionAcquired()
                 val callback = object : MediaProjection.Callback() {
                     override fun onStop() {
                         if (activeStart === session && projection === p) stopRecording()
@@ -288,6 +291,7 @@ class RecorderService : Service() {
                 }
                 projectionCallback = callback
                 p.registerCallback(callback, main)
+                session.coordinator.onCallbackRegistered()
             } catch (e: Exception) {
                 Log.w("QingLu", "MediaProjection acquisition failed", e)
                 abort(getString(R.string.rec_projection_failed))
@@ -295,14 +299,23 @@ class RecorderService : Service() {
             }
         }
 
+        val now = SystemClock.elapsedRealtime()
+        var hiddenNow = false
         if (srcScreen && !ControlModePolicy.shouldShowOverlayDuringRecording(prefs.controlMode)) {
-            FloatingOverlayService.hideWindowImmediately()
+            hiddenNow = FloatingOverlayService.hideWindowImmediately()
         }
+        val lastHiddenAt = FloatingOverlayService.lastWindowHiddenElapsedMs
+        val hadOverlayThisStart = hiddenNow || (lastHiddenAt > 0L && now - lastHiddenAt <= 5_000L)
+        session.coordinator.onOverlayPrepare(
+            controlMode = prefs.controlMode,
+            screenCapture = srcScreen,
+            hadVisibleOverlay = hadOverlayThisStart,
+            nowMs = if (hadOverlayThisStart && lastHiddenAt > 0L) lastHiddenAt else now
+        )
         highlightTimes.clear()
         RecState.highlightCount = 0
         RecState.videoProfile = null
         val n = if (i.getBooleanExtra(X_SKIP_COUNTDOWN, false)) 0 else prefs.countdown
-        val now = SystemClock.elapsedRealtime()
         val notBefore = ControlModePolicy.computeCaptureStartDeadlineMs(
             projecting = srcScreen || srcSys,
             screenCapture = srcScreen,
@@ -310,7 +323,7 @@ class RecorderService : Service() {
             consentAtMs = i.getLongExtra(X_CONSENT_AT, now),
             nowMs = now,
             postConsentDelayMs = POST_CONSENT_DELAY_MS,
-            lastOverlayHiddenAtMs = FloatingOverlayService.lastWindowHiddenElapsedMs,
+            lastOverlayHiddenAtMs = if (hadOverlayThisStart) lastHiddenAt else 0L,
             overlayClearDelayMs = ControlModePolicy.NOTIFICATION_OVERLAY_CLEAR_DELAY_MS
         )
         RecState.countdown = n
@@ -341,9 +354,18 @@ class RecorderService : Service() {
                 }
             }
 
-            // Wait for the permission window to leave the compositor before starting the engine.
+            // Wait for the permission window and any hidden standby ball to leave SurfaceFlinger before starting the engine.
             val remaining = (notBefore - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
             if (wake.await(remaining, TimeUnit.MILLISECONDS)) throw CancellationException()
+            if (session.coordinator.overlayHidden) {
+                val extraClearWait = (session.coordinator.overlayHiddenAtMs +
+                    ControlModePolicy.NOTIFICATION_OVERLAY_CLEAR_DELAY_MS -
+                    SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                if (extraClearWait > 0L && wake.await(extraClearWait, TimeUnit.MILLISECONDS)) {
+                    throw CancellationException()
+                }
+            }
+            session.coordinator.onOverlayClearWaitCompleted(SystemClock.elapsedRealtime())
 
             val cands = if (srcScreen) Caps.candidates(this, prefs) else emptyList()
             if (wake.count == 0L) throw CancellationException()
@@ -362,19 +384,37 @@ class RecorderService : Service() {
                     main.post { if (activeStart === session) checkAndHandleLowStorage() }
                 }
             )
-            val eng = Engine(cfg, capture, out, onAudioOmitted = {
-                main.post {
-                    if (activeStart === session && !destroyed && wake.count != 0L &&
-                        RecState.s != RecState.S.SAVING) Ui.toast(this, R.string.gate_audio_omitted)
+            val eng = Engine(
+                cfg = cfg,
+                projection = capture,
+                out = out,
+                onAudioOmitted = {
+                    main.post {
+                        if (activeStart === session && !destroyed && wake.count != 0L &&
+                            RecState.s != RecState.S.SAVING) Ui.toast(this, R.string.gate_audio_omitted)
+                    }
+                },
+                onFirstPrimarySample = {
+                    session.perf?.mark(RecordingPerf.Phase.FIRST_SAMPLE)
+                    main.post {
+                        if (activeStart !== session || RecState.s != RecState.S.COUNTDOWN) return@post
+                        session.firstPrimarySample = true
+                        completeStart(session)
+                    }
+                },
+                perf = session.perf,
+                initCoordinator = session.coordinator,
+                onVideoProfileFallback = { fallbackCand, fallbackBps ->
+                    main.post {
+                        if (activeStart !== session || destroyed) return@post
+                        RecState.videoProfile = RecState.VideoProfile(fallbackCand, fallbackBps)
+                        RecState.post()
+                        if (RecState.s == RecState.S.RECORDING) {
+                            Ui.toast(this, getString(R.string.compat_video_adapted, fallbackCand.label))
+                        }
+                    }
                 }
-            }, onFirstPrimarySample = {
-                session.perf?.mark(RecordingPerf.Phase.FIRST_SAMPLE)
-                main.post {
-                    if (activeStart !== session || RecState.s != RecState.S.COUNTDOWN) return@post
-                    session.firstPrimarySample = true
-                    completeStart(session)
-                }
-            }, perf = session.perf) { msg ->
+            ) { msg ->
                 main.post {
                     if (activeStart !== session) return@post
                     Log.w("LiteRec", msg)

@@ -275,7 +275,9 @@ class MainActivity : Activity() {
     }
 
     private fun syncCapabilitiesAndSelections(animateDowngrade: Boolean) {
-        val caps = DeviceRecordingCapabilities.get(this, includeHevc = prefs.hevc)
+        val effectiveHevc = AndroidCompatPolicy.resolveEffectiveHevc(prefs.hevc, hevcCaps != null)
+        if (prefs.hevc != effectiveHevc) prefs.hevc = effectiveHevc
+        val caps = DeviceRecordingCapabilities.get(this, includeHevc = effectiveHevc)
         val keepCustomRes = prefs.resolution !in resolutions &&
             prefs.resolution in listOf(480, 720, 2160) &&
             caps.isResolutionSupported(prefs.resolution)
@@ -321,7 +323,8 @@ class MainActivity : Activity() {
     }
 
     private fun updateRequestedSize() {
-        val caps = (if (prefs.hevc) hevcCaps else null) ?: avcCaps
+        val effectiveHevc = AndroidCompatPolicy.resolveEffectiveHevc(prefs.hevc, hevcCaps != null)
+        val caps = (if (effectiveHevc) hevcCaps else null) ?: avcCaps
         requestedSize = Caps.size(Caps.screenSize(this), prefs.resolution, prefs.orientation, caps)
     }
 

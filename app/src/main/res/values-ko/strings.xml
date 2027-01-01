@@ -204,4 +204,8 @@
     <string name="monitor_control_notification">알림창</string>
     <string name="compat_notify_required_title">알림 권한 필요</string>
     <string name="compat_notify_required_hint">알림창 모드에서는 알림창에 실시간 타이머와 일시 정지·중지 버튼을 표시합니다. 시스템 알림 설정에서 알림과 녹화 제어 채널을 켜 주세요.</string>
+    <string name="settings_hevc_switch">용량 절약 코덱 (HEVC)</string>
+    <string name="settings_hevc_switch_hint">기본값 끔 (호환성이 가장 좋은 H.264 사용). 켜면 파일 크기가 줄어듭니다.</string>
+    <string name="settings_allow_single_app">단일 앱 녹화 허용 (Android 14+)</string>
+    <string name="settings_allow_single_app_hint">기본값 끔 (게임 전환 시 검은 화면을 방지하기 위해 전체 화면 녹화). 켜면 단일 앱 선택을 표시합니다.</string>
 </resources>

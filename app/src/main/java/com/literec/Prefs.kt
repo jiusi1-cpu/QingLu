@@ -34,11 +34,11 @@ class Prefs(ctx: Context) {
     var sys by P("sys", true)
     var mic by P("mic", false)
 
-    // Video
+    // Video (default hardware H.264; "prefer_hevc" smoothly migrates legacy installs to H.264)
     var resolution by P("resolution", 1080)   // short side in px; 0 = native
     var fps by P("fps", 60)
     var bitrateMbps by P("bitrate", 25)       // 0 = auto
-    var hevc by P("hevc", true)
+    var hevc by P("prefer_hevc", AndroidCompatPolicy.DEFAULT_PREFER_HEVC)
     var orientation by P("orientation", 0)    // 0 auto, 1 portrait, 2 landscape
 
     // Audio
@@ -87,7 +87,7 @@ class Prefs(ctx: Context) {
     // Library
     var sortKey by P("sort", 0)               // 0 date, 1 size, 2 duration
 
-    // Interface size in percent, and screen-capture prompt style (Android 14+, default false to keep single-app/entire-screen selector)
+    // Interface size in percent, and Android 14+ single-app capture opt-in (default false = entire screen)
     var uiScale by P("uiscale", 125)
-    var fullOnly by P("full_screen_only", false)
+    var allowSingleAppCapture by P("allow_single_app_capture", AndroidCompatPolicy.DEFAULT_ALLOW_SINGLE_APP_CAPTURE)
 }

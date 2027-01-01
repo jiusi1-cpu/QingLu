@@ -237,4 +237,8 @@
     <string name="monitor_control_notification">Notification</string>
     <string name="compat_notify_required_title">Turn on notifications</string>
     <string name="compat_notify_required_hint">Notification mode shows the live timer, Pause, and Stop controls in the notification shade. Enable notifications and the recording control channel in system settings.</string>
+    <string name="settings_hevc_switch">Space-saving codec (HEVC)</string>
+    <string name="settings_hevc_switch_hint">Off by default (uses widely compatible H.264). Turn on for smaller files.</string>
+    <string name="settings_allow_single_app">Allow single-app capture (Android 14+)</string>
+    <string name="settings_allow_single_app_hint">Off by default (records entire screen to prevent black screens when switching games). Turn on to show the single-app selector.</string>
 </resources>

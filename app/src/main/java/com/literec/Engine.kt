@@ -27,6 +27,8 @@ class Engine internal constructor(
     private val onAudioOmitted: () -> Unit,
     private val onFirstPrimarySample: () -> Unit,
     private val perf: RecordingPerf?,
+    private val initCoordinator: CaptureInitCoordinator? = null,
+    private val onVideoProfileFallback: (Caps.Cand, Int) -> Unit = { _, _ -> },
     private val onError: (String) -> Unit
 ) {
     class Cfg(
@@ -65,6 +67,42 @@ class Engine internal constructor(
     private var audioInputStarted = false
     private val videoDone = CountDownLatch(1)
     private val audioDone = CountDownLatch(1)
+    @Volatile private var videoKeyframesObserved = 0L
+    private var watchdogFallbackTriggered = false
+    private var watchdogActiveElapsedMs = 0L
+    private var watchdogLastCheckNs = 0L
+    private val zeroFrameWatchdog = object : Runnable {
+        override fun run() {
+            val nowNs = System.nanoTime()
+            if (!timeline.isPaused && watchdogLastCheckNs > 0L) {
+                watchdogActiveElapsedMs += ((nowNs - watchdogLastCheckNs) / 1_000_000L).coerceAtLeast(0L)
+            }
+            watchdogLastCheckNs = nowNs
+            val action = ZeroFrameWatchdogPolicy.evaluate(
+                activeElapsedMs = watchdogActiveElapsedMs,
+                videoKeyframesProduced = videoKeyframesObserved,
+                isPaused = timeline.isPaused,
+                isClosing = closing,
+                fallbackAlreadyTriggered = watchdogFallbackTriggered
+            )
+            when (action) {
+                ZeroFrameWatchdogPolicy.Action.NONE -> {
+                    if (!closing && videoKeyframesObserved == 0L && !watchdogFallbackTriggered) {
+                        videoHandler?.postDelayed(this, ZeroFrameWatchdogPolicy.SYNC_POKE_MS)
+                    }
+                }
+                ZeroFrameWatchdogPolicy.Action.REQUEST_SYNC_FRAME -> {
+                    videoCodec?.let { requestSyncFrame(it, force = true) }
+                    if (!closing && videoKeyframesObserved == 0L) {
+                        videoHandler?.postDelayed(this, ZeroFrameWatchdogPolicy.SYNC_POKE_MS)
+                    }
+                }
+                ZeroFrameWatchdogPolicy.Action.FALLBACK_TO_BASELINE_AVC -> {
+                    triggerWatchdogBaselineAvcFallback()
+                }
+            }
+        }
+    }
 
     private fun fail(message: String) {
         if (errored.compareAndSet(false, true)) {
@@ -120,15 +158,37 @@ class Engine internal constructor(
             if (cfg.screen) {
                 requireActive(shouldStart)
                 val profile = checkNotNull(chosen)
+                val inputSurface = checkNotNull(surface) { "Encoder input surface must be non-null" }
+                initCoordinator?.onEncoderSurfaceCreated(hasNonNullSurface = true)
+                val vdFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR
+                val codecVideoCaps = runCatching {
+                    profile.codec.getCapabilitiesForType(profile.mime).videoCapabilities
+                }.getOrNull()
+                initCoordinator?.validateAndRecordVirtualDisplayCreation(
+                    hasProjection = projection != null,
+                    hasNonNullSurface = true,
+                    flags = vdFlags,
+                    width = profile.w,
+                    height = profile.h,
+                    widthAlignment = codecVideoCaps?.widthAlignment ?: 2,
+                    heightAlignment = codecVideoCaps?.heightAlignment ?: 2
+                )
                 val createdDisplay = checkNotNull(checkNotNull(projection).createVirtualDisplay(
                     "QingLu", profile.w, profile.h, cfg.dpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null
+                    vdFlags, inputSurface, null, null
                 )) { "Screen capture returned no display" }
                 synchronized(displayLock) {
                     display = createdDisplay
                     if (timeline.isPaused) {
                         try { createdDisplay.surface = null } catch (_: RuntimeException) { }
                     }
+                }
+                videoHandler?.post {
+                    videoCodec?.let { requestSyncFrame(it, force = true) }
+                    watchdogActiveElapsedMs = 0L
+                    watchdogLastCheckNs = System.nanoTime()
+                    videoHandler?.removeCallbacks(zeroFrameWatchdog)
+                    videoHandler?.postDelayed(zeroFrameWatchdog, ZeroFrameWatchdogPolicy.SYNC_POKE_MS)
                 }
             }
             requireActive(shouldStart)
@@ -151,6 +211,7 @@ class Engine internal constructor(
 
     fun pause() {
         if (!timeline.pause(nowUs())) return
+        if (::muxer.isInitialized) muxer.onVideoPauseOrResume()
         synchronized(displayLock) {
             if (!closing) {
                 try { display?.surface = null } catch (_: RuntimeException) { }
@@ -160,18 +221,23 @@ class Engine internal constructor(
 
     fun resume() {
         if (!timeline.resume(nowUs())) return
+        if (::muxer.isInitialized) muxer.onVideoPauseOrResume()
         synchronized(displayLock) {
             if (!closing) {
                 try { display?.surface = surface } catch (_: RuntimeException) { }
             }
         }
-        videoHandler?.post { videoCodec?.let { requestSyncFrame(it, force = true) } }
+        videoHandler?.post {
+            watchdogLastCheckNs = System.nanoTime()
+            videoCodec?.let { requestSyncFrame(it, force = true) }
+        }
     }
 
     fun stop(): Boolean = stopped.compareAndSet(false, true) && closeSession()
 
     private fun closeSession(): Boolean {
         closing = true
+        videoHandler?.removeCallbacks(zeroFrameWatchdog)
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
         val activeDisplay = synchronized(displayLock) {
             val current = display
@@ -329,6 +395,66 @@ class Engine internal constructor(
         if (!closing && !muxer.abandonAudio()) fail("Audio recording stopped: $message")
     }
 
+    /**
+     * Triggered on `videoHandler` when 2.0s pass with 0 video keyframes and no exception.
+     * Seamlessly hot-swaps to baseline H.264 + 1080p + 60 FPS + 15 Mbps without recreating VirtualDisplay.
+     */
+    private fun triggerWatchdogBaselineAvcFallback() {
+        if (closing || watchdogFallbackTriggered || videoKeyframesObserved > 0L) return
+        watchdogFallbackTriggered = true
+        val fallbacks = Caps.watchdogFallbackCandidates(cfg.cands)
+        if (fallbacks.isEmpty()) return
+        if (!::muxer.isInitialized || !muxer.resetPreStartForEncoderFallback()) return
+
+        val previousProfile = chosen
+        Log.w("QingLu", "Zero video keyframes after 2.0s on ${previousProfile?.label}; falling back to baseline H.264")
+        synchronized(displayLock) {
+            if (!closing) {
+                try { display?.surface = null } catch (_: RuntimeException) { }
+            }
+        }
+        val staleCodec = videoCodec
+        val staleSurface = surface
+        videoCodec = null
+        surface = null
+        try { staleCodec?.stop() } catch (_: RuntimeException) { }
+        try { staleCodec?.release() } catch (_: RuntimeException) { }
+        try { staleSurface?.release() } catch (_: RuntimeException) { }
+
+        val callback = OutputCallback(video = true, videoDone)
+        var switched = false
+        for (candidate in fallbacks) {
+            if (closing) return
+            if (tryVideo(candidate, callback, tuned = false) || tryVideo(candidate, callback, tuned = true)) {
+                switched = true
+                break
+            }
+        }
+        if (!switched) {
+            videoDone.countDown()
+            fail("Zero-frame watchdog fallback could not start baseline H.264 encoder")
+            return
+        }
+
+        val fallbackProfile = checkNotNull(chosen)
+        val fallbackSurface = checkNotNull(surface)
+        timeline.start(nowUs())
+        synchronized(displayLock) {
+            val vd = display
+            if (!closing && vd != null) {
+                if (previousProfile == null || fallbackProfile.w != previousProfile.w || fallbackProfile.h != previousProfile.h) {
+                    try { vd.resize(fallbackProfile.w, fallbackProfile.h, cfg.dpi) } catch (_: RuntimeException) { }
+                }
+                if (!timeline.isPaused) {
+                    try { vd.surface = fallbackSurface } catch (_: RuntimeException) { }
+                }
+            }
+        }
+        lastSyncRequestNs = 0L
+        videoCodec?.let { requestSyncFrame(it, force = true) }
+        onVideoProfileFallback(fallbackProfile, chosenBitrate)
+    }
+
     // Call only on the video callback handler, after returning any outstanding output slot.
     private fun requestSyncFrame(codec: MediaCodec, force: Boolean = false) {
         if (closing || timeline.isPaused) return
@@ -370,10 +496,24 @@ class Engine internal constructor(
             try {
                 var requestKey = false
                 try {
-                    if (info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    val isCodecConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                    if (info.size > 0 && isCodecConfig) {
+                        val rawBuf = codec.getOutputBuffer(index)
+                        if (rawBuf != null) {
+                            val csdCopy = ByteArray(info.size)
+                            val slice = rawBuf.duplicate()
+                            slice.limit(info.offset + info.size)
+                            slice.position(info.offset)
+                            slice.get(csdCopy)
+                            val latestFmt = runCatching { codec.outputFormat }.getOrNull()
+                            muxer.onCodecConfig(video, latestFmt, csdCopy)
+                        }
+                    } else if (info.size > 0) {
                         if (stats != null) stats.codecSamples++
+                        val isKeyFrame = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                         val pts = timestamp(info)
                         if (pts >= 0) {
+                            if (video && isKeyFrame) videoKeyframesObserved++
                             val bytes = checkNotNull(codec.getOutputBuffer(index))
                             requestKey = muxer.write(video, bytes, info, pts)
                         } else {

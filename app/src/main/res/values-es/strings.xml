@@ -204,4 +204,8 @@
     <string name="monitor_control_notification">Notificación</string>
     <string name="compat_notify_required_title">Activar notificaciones</string>
     <string name="compat_notify_required_hint">El modo de notificación muestra el temporizador en vivo y los botones Pausar y Detener en la barra de notificaciones. Activa las notificaciones y el canal de control en los ajustes del sistema.</string>
+    <string name="settings_hevc_switch">Códec de ahorro de espacio (HEVC)</string>
+    <string name="settings_hevc_switch_hint">Desactivado por defecto (usa H.264 de máxima compatibilidad). Actívalo para archivos más pequeños.</string>
+    <string name="settings_allow_single_app">Permitir grabar una sola app (Android 14+)</string>
+    <string name="settings_allow_single_app_hint">Desactivado por defecto (graba toda la pantalla para evitar pantallas negras al abrir juegos). Actívalo para elegir una sola app.</string>
 </resources>

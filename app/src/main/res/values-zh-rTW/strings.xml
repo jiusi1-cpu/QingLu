@@ -204,4 +204,8 @@
     <string name="monitor_control_notification">通知欄</string>
     <string name="compat_notify_required_title">需要開啟通知權限</string>
     <string name="compat_notify_required_hint">通知欄模式需要在下拉通知欄中顯示即時計時與暫停、停止按鈕。請在系統通知設定中開啟通知及錄製控制頻道。</string>
+    <string name="settings_hevc_switch">省空間編碼 (HEVC)</string>
+    <string name="settings_hevc_switch_hint">預設關閉（使用相容性最佳的 H.264）；開啟後影片體積更小。</string>
+    <string name="settings_allow_single_app">允許單一應用程式錄製 (Android 14+)</string>
+    <string name="settings_allow_single_app_hint">預設關閉（直接錄製整個螢幕，防止切換至遊戲後黑畫面）；開啟後授權時可選單一應用程式。</string>
 </resources>

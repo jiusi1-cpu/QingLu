@@ -63,8 +63,8 @@ class SafeMuxer internal constructor(
     private var pendingSplit = false
 
     // Keep the prediction chain intact. Only a successfully queued keyframe ends recovery.
-    private var waitingForVideoKey = true
-    private var lastSyncRequestNs = 0L
+    @Volatile private var waitingForVideoKey = true
+    @Volatile private var lastSyncRequestNs = 0L
     @Volatile private var captureStartedNs = 0L
     @Volatile private var closing = false
     @Volatile var failed = false
@@ -94,10 +94,64 @@ class SafeMuxer internal constructor(
     fun addTrack(video: Boolean, format: MediaFormat) {
         if (closing || failed || (!video && !acceptsAudio)) return
         val target = if (video) videoFormat else audioFormat
-        if (!target.compareAndSet(null, format)) return
+        while (true) {
+            val current = target.get()
+            if (current != null && (started || CodecCsdPolicy.isFormatCsdReady(current))) return
+            if (target.compareAndSet(current, format)) break
+        }
         // A format callback may overlap a writer failure or an audio-only omission.
         if (closing || failed || (!video && !acceptsAudio)) target.compareAndSet(format, null)
         else LockSupport.unpark(writer)
+    }
+
+    /** Preserves BUFFER_FLAG_CODEC_CONFIG (SPS/PPS/VPS/ASC) so csd-0 is never dropped before start(). */
+    fun onCodecConfig(video: Boolean, codecOutputFormat: MediaFormat?, configBytes: ByteArray) {
+        if (closing || failed || started || configBytes.isEmpty() || (!video && !acceptsAudio)) return
+        val target = if (video) videoFormat else audioFormat
+        if (codecOutputFormat != null && CodecCsdPolicy.isFormatCsdReady(codecOutputFormat)) {
+            addTrack(video, codecOutputFormat)
+            return
+        }
+        val current = target.get()
+        if (current != null) {
+            val mime = runCatching { current.getString(MediaFormat.KEY_MIME) }.getOrNull()
+            if (CodecCsdPolicy.attachCsdIfMissing(current, mime, configBytes)) {
+                LockSupport.unpark(writer)
+            }
+        }
+    }
+
+    /** Forces the first post-resume video sample written to MediaMuxer to be a keyframe. */
+    fun onVideoPauseOrResume() {
+        waitingForVideoKey = true
+        lastSyncRequestNs = 0L
+    }
+
+    /** Resets pre-start track buffers before MediaMuxer.start() when the 2s zero-frame watchdog switches encoders. */
+    fun resetPreStartForEncoderFallback(): Boolean {
+        if (closing || failed || started) return false
+        videoFormat.set(null)
+        waitingForVideoKey = true
+        firstVideoNs = 0L
+        lastSyncRequestNs = 0L
+        captureStartedNs = System.nanoTime()
+        val videos = videoPool
+        if (videos != null) {
+            var s = videos.peek()
+            while (s != null) {
+                videos.recycle(s)
+                s = videos.peek()
+            }
+        }
+        val sound = audioPool
+        if (sound != null) {
+            var s = sound.peek()
+            while (s != null) {
+                sound.recycle(s)
+                s = sound.peek()
+            }
+        }
+        return true
     }
 
     fun abandonAudio(): Boolean {
@@ -228,9 +282,21 @@ class SafeMuxer internal constructor(
 
     private fun startOrWait(muxer: MediaMuxer): Long {
         val now = System.nanoTime()
-        val videoReady = videoPool?.peek() != null
-        val audioReady = audioPool?.peek() != null
+        val vFmt = videoFormat.get()
+        val firstVideo = videoPool?.peek()
+        val videoReady = vFmt != null &&
+            CodecCsdPolicy.isFormatCsdReady(vFmt) &&
+            firstVideo != null &&
+            (firstVideo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+        val aFmt = audioFormat.get()
+        val audioReady = aFmt != null &&
+            CodecCsdPolicy.isFormatCsdReady(aFmt) &&
+            audioPool?.peek() != null
         if (!(if (videoRequired) videoReady else audioReady)) {
+            if (videoRequired && firstVideo != null && (firstVideo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) == 0) {
+                videoPool?.recycle(firstVideo)
+                onRequestVideoSync()
+            }
             if (segmentNumber > 1) return Long.MAX_VALUE
             val start = captureStartedNs
             if (start == 0L || closing) return Long.MAX_VALUE
@@ -274,6 +340,10 @@ class SafeMuxer internal constructor(
     private fun writeSample(muxer: MediaMuxer, track: Int, pool: EncodedSamplePool, sample: EncodedSamplePool.Sample) {
         try {
             if (index[track] < 0) return
+            if (track == VIDEO && writes[VIDEO] == 0L && (sample.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) == 0) {
+                onRequestVideoSync()
+                return
+            }
             if (segmentFirstPtsUs < 0L) segmentFirstPtsUs = sample.ptsUs
             val rebasedPts = if (segmentNumber > 1) {
                 (sample.ptsUs - segmentOriginPtsUs).coerceAtLeast(0L)
@@ -281,7 +351,12 @@ class SafeMuxer internal constructor(
                 sample.ptsUs
             }
             val time = maxOf(rebasedPts, last[track] + 1)
-            sampleInfo.set(sample.offset, sample.size, time, sample.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME)
+            val outFlags = sample.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME
+            sampleInfo.set(sample.offset, sample.size, time, outFlags)
+            sampleInfo.offset = sample.offset
+            sampleInfo.size = sample.size
+            sampleInfo.presentationTimeUs = time
+            sampleInfo.flags = outFlags
             val bytes = pool.buffer(sample)
             val stats = if (track == VIDEO) perf?.video else perf?.audio
             val startNs = if (stats != null) System.nanoTime() else 0L

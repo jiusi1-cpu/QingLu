@@ -204,4 +204,8 @@
     <string name="monitor_control_notification">Notificação</string>
     <string name="compat_notify_required_title">Ativar notificações</string>
     <string name="compat_notify_required_hint">O modo de notificação exibe o cronômetro ao vivo e os botões Pausar e Parar na cortina de notificações. Ative as notificações e o canal de controle nas configurações do sistema.</string>
+    <string name="settings_hevc_switch">Codec de economia de espaço (HEVC)</string>
+    <string name="settings_hevc_switch_hint">Desativado por padrão (usa H.264 com máxima compatibilidade). Ative para arquivos menores.</string>
+    <string name="settings_allow_single_app">Permitir gravar um único app (Android 14+)</string>
+    <string name="settings_allow_single_app_hint">Desativado por padrão (grava a tela inteira para evitar tela preta ao alternar jogos). Ative para exibir a seleção de app único.</string>
 </resources>
