@@ -241,4 +241,39 @@
     <string name="settings_hevc_switch_hint">Off by default (uses widely compatible H.264). Turn on for smaller files.</string>
     <string name="settings_allow_single_app">Allow single-app capture (Android 14+)</string>
     <string name="settings_allow_single_app_hint">Off by default (records entire screen to prevent black screens when switching games). Turn on to show the single-app selector.</string>
+    <string name="compress_source_specs" translatable="false">%1$s · %2$d × %3$d · %4$d FPS · %5$s</string>
+    <string name="compress_chevron" translatable="false">›</string>
+    <string name="compress_back_chip" translatable="false">‹  %1$s</string>
+    <string name="compress_done_badge" translatable="false">✓  %1$s</string>
+    <string name="monitor_compress_entry_title">Compress &amp; export video</string>
+    <string name="monitor_compress_entry_subtitle">Visually lossless slimming · Up to 30 min</string>
+    <string name="compress_title">Video compression</string>
+    <string name="compress_pick_video">Choose video</string>
+    <string name="compress_repick_video">Choose another video</string>
+    <string name="compress_source_empty">Select a video up to 30 minutes. Your original file is never deleted.</string>
+    <string name="compress_preset_section">Compression preset</string>
+    <string name="compress_preset_lossless_title">Visually lossless (Default)</string>
+    <string name="compress_preset_lossless_desc" formatted="false">Original size &amp; FPS · Dynamic HEVC · Saves ~50%–65%</string>
+    <string name="compress_preset_platform_title">Social HD (1080p 60)</string>
+    <string name="compress_preset_platform_desc" formatted="false">Up to 1080p 60 FPS · Prevents upload blur · Saves ~70%–80%</string>
+    <string name="compress_preset_compat_title">Universal (H.264)</string>
+    <string name="compress_preset_compat_desc" formatted="false">Original size H.264 High · Editor friendly · Saves ~35%–45%</string>
+    <string name="compress_plan_preview">Target output: %1$d × %2$d · %3$d FPS · %4$s</string>
+    <string name="compress_low_bitrate_hint">Source bitrate is already low; target bitrate is capped to avoid size inflation.</string>
+    <string name="compress_error_invalid">Could not read this video. Please choose a valid video file.</string>
+    <string name="compress_error_over_30_min">Only videos up to 30 minutes are supported. Please choose another.</string>
+    <string name="compress_error_low_storage">Not enough free storage (at least %1$s required).</string>
+    <string name="compress_start">Start compression</string>
+    <string name="compress_stage_prescan">Scanning scene complexity… %1$d%%</string>
+    <string name="compress_stage_transcoding">Hardware transcoding… %1$d%%</string>
+    <string name="compress_stage_saving">Saving to gallery… %1$d%%</string>
+    <string name="compress_cancel_confirm_title">Cancel compression?</string>
+    <string name="compress_cancel_confirm_msg">Current transcoding will stop and temporary files will be deleted. Your original video is untouched.</string>
+    <string name="compress_cancelled">Compression canceled.</string>
+    <string name="compress_failed">Compression failed on this device hardware codec.</string>
+    <string name="compress_done_title">Exported to gallery</string>
+    <string name="compress_done_saved">%1$s → %2$s (Saved %3$d%%)</string>
+    <string name="compress_done_no_shrink">%1$s → %2$s (Source bitrate is already very low; size did not shrink further)</string>
+    <string name="compress_open_play">Play video</string>
+    <string name="compress_export_suffix">Slim</string>
 </resources>

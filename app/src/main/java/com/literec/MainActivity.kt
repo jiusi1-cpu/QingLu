@@ -19,6 +19,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.PopupMenu
 import android.widget.TextView
+import com.literec.compress.VideoCompressActivity
 
 class MainActivity : Activity() {
     private companion object {
@@ -48,6 +49,7 @@ class MainActivity : Activity() {
     private lateinit var bitrate: GlassSegmentedControl
     private lateinit var audio: GlassSegmentedControl
     private lateinit var controlMode: GlassSegmentedControl
+    private lateinit var compressEntry: View
     private lateinit var segments: List<GlassSegmentedControl>
     private lateinit var pressable: List<View>
 
@@ -97,6 +99,7 @@ class MainActivity : Activity() {
         bitrate = findViewById(R.id.monitor_bitrate_group)
         audio = findViewById(R.id.monitor_audio_group)
         controlMode = findViewById(R.id.monitor_control_mode_group)
+        compressEntry = findViewById(R.id.monitor_compress_entry)
         segments = listOf(resolution, fps, bitrate, audio, controlMode)
         applyGlass()
         bindSegments()
@@ -111,9 +114,15 @@ class MainActivity : Activity() {
                 send(RecorderService.ACTION_MARK)
             }
         }
+        compressEntry.setOnClickListener {
+            if (RecState.s == RecState.S.IDLE && !RecState.consentInFlight) {
+                GlassMotion.confirm(it)
+                startActivity(Intent(this, VideoCompressActivity::class.java))
+            }
+        }
         val more = findViewById<View>(R.id.monitor_more)
         more.setOnClickListener { showMenu(it) }
-        pressable = listOf(record, mark, more)
+        pressable = listOf(record, mark, more, compressEntry)
         for (view in pressable) GlassMotion.attach(view, { resumed })
     }
 
@@ -455,6 +464,8 @@ class MainActivity : Activity() {
         val idle = state == RecState.S.IDLE
         val canConfigure = idle && !RecState.consentInFlight
         for (segment in segments) segment.setInteractionEnabled(canConfigure)
+        compressEntry.isEnabled = canConfigure
+        compressEntry.alpha = if (canConfigure) 1f else 0.45f
         syncControlModeSelection()
 
         record.isEnabled = !RecState.consentInFlight && state != RecState.S.SAVING

@@ -208,4 +208,35 @@
     <string name="settings_hevc_switch_hint">標準はオフ（互換性の高い H.264 を使用）。オンにするとファイルサイズを抑えます。</string>
     <string name="settings_allow_single_app">単一アプリ録画を許可 (Android 14+)</string>
     <string name="settings_allow_single_app_hint">標準はオフ（ゲーム切替時の黒画面を防ぐため画面全体を録画）。オンにすると単一アプリ選択を表示します。</string>
+    <string name="monitor_compress_entry_title">動画の圧縮書き出し</string>
+    <string name="monitor_compress_entry_subtitle">高画質軽量化 · 最大 30 分まで対応</string>
+    <string name="compress_title">動画の圧縮書き出し</string>
+    <string name="compress_pick_video">動画を選択</string>
+    <string name="compress_repick_video">別の動画を選択</string>
+    <string name="compress_source_empty">30 分以内の動画を選択してください。元の動画は削除されません。</string>
+    <string name="compress_preset_section">圧縮プリセット</string>
+    <string name="compress_preset_lossless_title">視覚的ロスレス軽量化（標準）</string>
+    <string name="compress_preset_lossless_desc" formatted="false">元の解像度・FPS · 動的 HEVC · 約 50%–65% 削減</string>
+    <string name="compress_preset_platform_title">SNS 高画質共有</string>
+    <string name="compress_preset_platform_desc" formatted="false">最大 1080p 60FPS · 再圧縮劣化を軽減 · 約 70%–80% 削減</string>
+    <string name="compress_preset_compat_title">高互換モード (H.264)</string>
+    <string name="compress_preset_compat_desc" formatted="false">元のサイズ H.264 High · 編集ソフト互換 · 約 35%–45% 削減</string>
+    <string name="compress_plan_preview">出力予定：%1$d × %2$d · %3$d FPS · %4$s</string>
+    <string name="compress_low_bitrate_hint">元のビットレートが低いため、容量増加を防ぐよう自動調整します。</string>
+    <string name="compress_error_invalid">動画を読み込めませんでした。有効な動画を選択してください。</string>
+    <string name="compress_error_over_30_min">30 分以内の動画のみ対応しています。別の動画を選択してください。</string>
+    <string name="compress_error_low_storage">空き容量が不足しています（最低 %1$s 必要）。</string>
+    <string name="compress_start">圧縮を開始</string>
+    <string name="compress_stage_prescan">シーン複雑度を解析中… %1$d%%</string>
+    <string name="compress_stage_transcoding">ハードウェア圧縮中… %1$d%%</string>
+    <string name="compress_stage_saving">ギャラリーに保存中… %1$d%%</string>
+    <string name="compress_cancel_confirm_title">圧縮を中止しますか？</string>
+    <string name="compress_cancel_confirm_msg">変換を停止し一時ファイルを削除します。元の動画は変更されません。</string>
+    <string name="compress_cancelled">圧縮を中止しました</string>
+    <string name="compress_failed">この端末のハードウェアコーデックでは圧縮できませんでした。</string>
+    <string name="compress_done_title">ギャラリーに書き出しました</string>
+    <string name="compress_done_saved">%1$s → %2$s（%3$d%% 削減）</string>
+    <string name="compress_done_no_shrink">%1$s → %2$s（元のビットレートが非常に低いため容量は縮小されませんでした）</string>
+    <string name="compress_open_play">再生する</string>
+    <string name="compress_export_suffix">Slim</string>
 </resources>

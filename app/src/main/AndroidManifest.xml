@@ -50,6 +50,11 @@
             android:name="com.literec.PlayerActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
+        <activity
+            android:name="com.literec.compress.VideoCompressActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:theme="@style/MonitorTheme" />
 
         <activity
             android:name="com.literec.ProjectionTrampolineActivity"

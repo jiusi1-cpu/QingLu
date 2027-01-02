@@ -208,4 +208,35 @@
     <string name="settings_hevc_switch_hint">기본값 끔 (호환성이 가장 좋은 H.264 사용). 켜면 파일 크기가 줄어듭니다.</string>
     <string name="settings_allow_single_app">단일 앱 녹화 허용 (Android 14+)</string>
     <string name="settings_allow_single_app_hint">기본값 끔 (게임 전환 시 검은 화면을 방지하기 위해 전체 화면 녹화). 켜면 단일 앱 선택을 표시합니다.</string>
+    <string name="monitor_compress_entry_title">동영상 압축 내보내기</string>
+    <string name="monitor_compress_entry_subtitle">무손실급 용량 절감 · 최대 30분 지원</string>
+    <string name="compress_title">동영상 압축 내보내기</string>
+    <string name="compress_pick_video">갤러리 동영상 선택</string>
+    <string name="compress_repick_video">다른 동영상 선택</string>
+    <string name="compress_source_empty">30분 이내의 동영상을 선택하세요. 원본 파일은 삭제되지 않습니다.</string>
+    <string name="compress_preset_section">압축 프리셋</string>
+    <string name="compress_preset_lossless_title">무손실급 용량 절감 (기본값)</string>
+    <string name="compress_preset_lossless_desc" formatted="false">원본 해상도·FPS · 동적 HEVC · 약 50%–65% 절감</string>
+    <string name="compress_preset_platform_title">SNS 고화질 공유</string>
+    <string name="compress_preset_platform_desc" formatted="false">최대 1080p 60FPS · 업로드 화질 저하 방지 · 약 70%–80% 절감</string>
+    <string name="compress_preset_compat_title">고호환 모드 (H.264)</string>
+    <string name="compress_preset_compat_desc" formatted="false">원본 크기 H.264 High · 모든 기기·편집기 호환 · 약 35%–45% 절감</string>
+    <string name="compress_plan_preview">예상 출력: %1$d × %2$d · %3$d FPS · %4$s</string>
+    <string name="compress_low_bitrate_hint">원본 비트레이트가 이미 낮아 용량 증가를 막도록 목표 비트레이트를 자동 조정합니다.</string>
+    <string name="compress_error_invalid">동영상을 읽을 수 없습니다. 올바른 동영상 파일을 선택하세요.</string>
+    <string name="compress_error_over_30_min">30분 이내의 동영상만 지원합니다. 다시 선택해 주세요.</string>
+    <string name="compress_error_low_storage">저장 공간이 부족합니다(최소 %1$s 필요).</string>
+    <string name="compress_start">압축 시작</string>
+    <string name="compress_stage_prescan">화면 복잡도 분석 중… %1$d%%</string>
+    <string name="compress_stage_transcoding">하드웨어 인코딩 중… %1$d%%</string>
+    <string name="compress_stage_saving">갤러리에 저장 중… %1$d%%</string>
+    <string name="compress_cancel_confirm_title">압축을 취소할까요?</string>
+    <string name="compress_cancel_confirm_msg">현재 변환이 중단되고 임시 파일이 삭제됩니다. 원본 동영상은 유지됩니다.</string>
+    <string name="compress_cancelled">압축이 취소되었습니다</string>
+    <string name="compress_failed">이 기기의 하드웨어 코덱에서 동영상을 압축하지 못했습니다.</string>
+    <string name="compress_done_title">갤러리에 내보내기 완료</string>
+    <string name="compress_done_saved">%1$s → %2$s (%3$d%% 절감)</string>
+    <string name="compress_done_no_shrink">%1$s → %2$s (원본 비트레이트가 매우 낮아 용량이 더 줄지 않았습니다)</string>
+    <string name="compress_open_play">동영상 재생</string>
+    <string name="compress_export_suffix">Slim</string>
 </resources>
